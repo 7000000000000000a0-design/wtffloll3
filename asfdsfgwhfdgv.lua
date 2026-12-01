@@ -1026,13 +1026,17 @@ end})
 -- Auto Miku: loads the Miku auto-circle script (both of Miku's timing
 -- minigames). That script runs its own loop and stops itself whenever
 -- MikuACRunId changes, so turning the toggle off just changes the id.
-local MIKU_URL="https://raw.githubusercontent.com/7000000000000000a0-design/miku-autocircle/main/miku_autocircle_matcha.lua"
+-- Pinned to an exact commit: GitHub caches /main for minutes, which served an
+-- old version (with the status bar) after updates.
+local MIKU_URL="https://raw.githubusercontent.com/7000000000000000a0-design/miku-autocircle/997f31d6ca92fd24308106c77b46cbc2b99cd871/miku_autocircle_matcha.lua"
 local mikuEnv=(type(getgenv)=="function" and getgenv()) or _G
 stopAutoMiku=function()
     mikuEnv.MikuACRunId="stopped-by-menu"
 end
 kokuTab:Toggle({Name="Auto Miku",Default=false,Callback=function(on)
-    if not on then stopAutoMiku();return end
+    -- always stop any copy that's already running (it removes its own bar)
+    stopAutoMiku()
+    if not on then return end
     local run=(task and task.spawn) or spawn or function(f) f() end
     run(function()
         local ok,err=pcall(function()
