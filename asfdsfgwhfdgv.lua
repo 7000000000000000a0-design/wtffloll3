@@ -3355,7 +3355,36 @@ local function mountPlayerESP()
         if ok and value==nil then return 20,"ready default" end
         return nil,"read failed"
     end
-    local function trackCooldown(history,key,cd,source,now)
+    -- Exact cooldown lengths per character+move, learned by watching a full
+    -- cooldown from use to ready. With the length known, the end time follows
+    -- directly from any single reading: end = t + (20-progress)/20 * length.
+    -- Saved to the Matcha workspace so they carry over between sessions.
+    local DURATION_FILE="aba-cooldown-durations.txt"
+    local learnedDurations={}
+    local durationsDirty,nextDurationSave=false,0
+    pcall(function()
+        if type(readfile)~="function" then return end
+        if type(isfile)=="function" and not isfile(DURATION_FILE) then return end
+        local text=readfile(DURATION_FILE)
+        for key,value in tostring(text):gmatch("([^\t\n]+)\t([%d%.]+)") do
+            local seconds=tonumber(value)
+            if seconds and seconds>.2 and seconds<600 then learnedDurations[key]=seconds end
+        end
+    end)
+    local function saveDurations(now)
+        if not durationsDirty or now<nextDurationSave or type(writefile)~="function" then return end
+        durationsDirty=false;nextDurationSave=now+5
+        local lines={}
+        for key,value in pairs(learnedDurations) do lines[#lines+1]=key.."\t"..string.format("%.4f",value) end
+        table.sort(lines)
+        pcall(writefile,DURATION_FILE,table.concat(lines,"\n"))
+    end
+    local function characterNameOf(player,character)
+        return componentCooldown(character,"SpawnChar",true) or attribute(character,"SpawnChar")
+            or componentCooldown(character,"LastLoadedChar",true) or attribute(character,"LastLoadedChar")
+            or componentCooldown(player,"LastLoadedChar",true) or attribute(player,"LastLoadedChar")
+    end
+    local function trackCooldown(history,key,cd,source,now,durationKey)
         local state=history[key]
         if not state then state={sources={},cycle=0,revision=0};history[key]=state end
         local ranks={HUD=1,["attribute fallback"]=2,value=3,attribute=3,["component attribute"]=4}
@@ -3374,7 +3403,28 @@ local function mountPlayerESP()
             end
             return nil,"unavailable"
         end
+        local function learnDuration()
+            -- Only from a cycle whose start we actually saw (progress < 4/20),
+            -- using the most direct source, so a half-seen cycle can't teach
+            -- a wrong length.
+            if not state.active or not durationKey then return end
+            local readyAt=state.readySince or now
+            local best,bestRank
+            for name,entry in pairs(state.sources) do
+                local rank=ranks[name]
+                if entry.first and rank and (not bestRank or rank>bestRank) then best,bestRank=entry,rank end
+            end
+            if not best or best.first.cd>4 then return end
+            local duration=(readyAt-best.first.time)*20/(20-best.first.cd)
+            if duration<.3 or duration>300 then return end
+            local old=learnedDurations[durationKey]
+            -- small differences are read jitter: average; big ones are a real
+            -- change (cooldown reduction, mode): replace
+            if old and math.abs(duration-old)/old<.04 then duration=old*.5+duration*.5 end
+            learnedDurations[durationKey]=duration;durationsDirty=true
+        end
         local function markReady()
+            learnDuration()
             state.active=false;state.last=20;state.seen=now;state.endsAt=nil;state.rate=nil
             state.readySince=nil;state.pendingReset=nil;state.displaySeconds=nil
             return 20,source
@@ -3394,7 +3444,7 @@ local function mountPlayerESP()
         if not state.active then beginCycle() end
         local series=state.sources[source]
         if not series then
-            series={points={},seen=now,progressAt=now,high=cd}
+            series={points={},seen=now,progressAt=now,high=cd,first={cd=cd,time=now}}
             state.sources[source]=series
         end
         -- Compare only against this source's own progress, never a different HUD.
@@ -3407,7 +3457,7 @@ local function mountPlayerESP()
             else pending.count=pending.count+1;pending.value=cd end
             if pending.count>=3 and now-pending.since>=.08 then
                 beginCycle()
-                series={points={},seen=now,progressAt=now,high=cd}
+                series={points={},seen=now,progressAt=now,high=cd,first={cd=cd,time=now}}
                 state.sources[source]=series
             else return prediction() end
         elseif state.pendingReset and state.pendingReset.source==source then
@@ -3464,8 +3514,26 @@ local function mountPlayerESP()
                     local intercepts={}
                     for _,point in ipairs(points) do intercepts[#intercepts+1]=point.cd-rate*(point.time-first.time) end
                     local candidate=first.time+(20-median(intercepts))/rate
+                    series.slope=rate
                     if candidate>now then series.rate=rate;series.endsAt=candidate end
                 end
+            end
+        end
+        -- Exact path: with the move's cooldown length learned, every reading
+        -- gives the end time directly (end = t + (20-progress)/rate). The
+        -- median over recent readings removes per-read jitter. Used unless the
+        -- live slope clearly disagrees (>15%: cooldown reduction, mode, etc.).
+        series.exact=false
+        local learned=durationKey and learnedDurations[durationKey]
+        if learned and not series.paused and #points>=1 then
+            local learnedRate=20/learned
+            if not series.slope or math.abs(series.slope-learnedRate)/learnedRate<=.15 then
+                local ends={}
+                for _,point in ipairs(points) do ends[#ends+1]=point.time+(20-point.cd)/learnedRate end
+                table.sort(ends)
+                local n=#ends
+                local candidate=n%2==0 and (ends[n/2]+ends[n/2+1])/2 or ends[(n+1)/2]
+                if candidate>now then series.rate=learnedRate;series.endsAt=candidate;series.exact=true end
             end
         end
         -- Source histories survive switching. Prefer fresh direct data to the HUD.
@@ -3479,7 +3547,11 @@ local function mountPlayerESP()
         if chosen then
             state.progressAt=chosen.progressAt
             local candidate=chosen.endsAt
-            if not state.endsAt then
+            if chosen.exact then
+                -- exact end time: take it as is (no gradual smoothing)
+                if not state.endsAt or math.abs(candidate-state.endsAt)>.0005 then state.revision=state.revision+1 end
+                state.endsAt=candidate;state.correction=nil
+            elseif not state.endsAt then
                 state.endsAt=candidate;state.revision=state.revision+1
                 state.correction=nil
             elseif math.abs(candidate-state.endsAt)>.35 then
@@ -3891,6 +3963,8 @@ local function mountPlayerESP()
             end
         end
         scan(child(player,"Backpack"),2);scan(character,2)
+        -- character name, for the learned cooldown lengths (read once per pass)
+        local charName=record and characterNameOf(player,character) or nil
         -- Match ABA's fallback assignment for moves without a Slot marker.
         local occupied={}
         for _,move in ipairs(moves) do if move.slot then occupied[move.slot]=true end end
@@ -3916,7 +3990,10 @@ local function mountPlayerESP()
             end
             if move.guardbreak==nil then move.guardbreak=hudGuardbreak(player,move.slot,move.name) end
             if record then
-                move.cd,move.source=trackCooldown(record.cooldowns,tostring(move.instance),move.cd,move.source,now)
+                local moveName
+                pcall(function() moveName=move.moveObject and tostring(move.moveObject.Name) end)
+                local durationKey=charName and moveName and (tostring(charName).."|"..moveName) or nil
+                move.cd,move.source=trackCooldown(record.cooldowns,tostring(move.instance),move.cd,move.source,now,durationKey)
             end
             local history=record and record.cooldowns[tostring(move.instance)]
             if number(move.cd) and move.cd<20 and history and number(history.endsAt) then
@@ -3928,6 +4005,7 @@ local function mountPlayerESP()
         if record then
             for key in pairs(record.cooldowns) do if not present[key] then record.cooldowns[key]=nil end end
         end
+        saveDurations(now or (tick and tick() or os.clock()))
         table.sort(moves,function(a,b)
             if (a.slot or 99)~=(b.slot or 99) then return (a.slot or 99)<(b.slot or 99) end
             return a.name<b.name
