@@ -994,12 +994,14 @@ destroyPlayersTab=mountPlayersTab()
 
 
 local function readRatio(bar,cutter)
-    local ok,value=pcall(function()return cutter.Position.X.Scale end)
-    if ok and type(value)=="number" and value>=0 and value<=1 then return value,"local" end
+    -- Direct memory read first: it's current on every call, while Matcha's
+    -- property read can be ~0.07s stale.
     if positionOffset and type(memory_read)=="function" then
         local success,scale=pcall(function()return memory_read("float",cutter.Address+positionOffset) end)
         if success and type(scale)=="number" and scale==scale and scale>=0 and scale<=1 then return scale,"cursor" end
     end
+    local ok,value=pcall(function()return cutter.Position.X.Scale end)
+    if ok and type(value)=="number" and value>=0 and value<=1 then return value,"local" end
     local size,pos=bar.AbsoluteSize,bar.AbsolutePosition
     local cutSize,cutPos=cutter.AbsoluteSize,cutter.AbsolutePosition
     if size and pos and cutSize and cutPos and size.X>1 then
@@ -1359,36 +1361,22 @@ local function update()
         if ratio then
             if ratio == ratio and ratio >= -.1 and ratio <= 1.1 then
                 -- A reused GUI can contain multiple timing rounds within one move.
-                if prompt.last and prompt.last >= .65 and ratio < .3 then prompt.fired=false;prompt.changedAt=nil;prompt.speed=nil end
-                -- Matcha refreshes this value only every ~0.04-0.08s, and the
-                -- cutter keeps moving meanwhile. Track its speed and the age
-                -- of the reading, and judge where it ACTUALLY is when the click
-                -- lands (reading age + ~0.03s input delay). Game accepts
-                -- |cutter-0.7| < 0.02; aim inside 0.685..0.714 for margin.
-                if prompt.last==nil or math.abs(ratio-prompt.last)>.000001 then
-                    if prompt.last and prompt.changedAt and ratio>prompt.last then
-                        local dt=now-prompt.changedAt
-                        if dt>0 then
-                            local v=(ratio-prompt.last)/dt
-                            prompt.speed=prompt.speed and (prompt.speed*.5+v*.5) or v
-                        end
-                    end
-                    prompt.changedAt=now
-                end
+                if prompt.last and prompt.last >= .65 and ratio < .3 then prompt.fired=false end
                 prompt.last=ratio
-                local predicted=ratio
-                if prompt.speed and prompt.changedAt then
-                    predicted=ratio+prompt.speed*((now-prompt.changedAt)+.03)
-                end
+                -- Game source (NanamiCheck): a click counts while the cutter is
+                -- within 0.02 of 0.7, and the game slows the cutter 4-8x near
+                -- 0.7. The reading is current (direct memory read), so click on
+                -- the actual value inside the zone, with a small margin. (A
+                -- speed-based prediction here clicked at 0.65-0.68: too early.)
                 if not prompt.fired then
-                    if predicted>=.685 and predicted<=.714 and not sent then
+                    if ratio>=.684 and ratio<=.716 and not sent then
                         if suspendInputBuffer then suspendInputBuffer() end
                         local accepted,result=pcall(mouse1click)
                         if accepted and result~=false then
                             prompt.fired=true;sent=true
                             lastNanamiClick=tick and tick() or os.clock()
                             print("[Nanami Timing v3] Click at "..tostring(ratio).." via "..method)
-                            timingLog("Nanami: click at ratio "..string.format("%.4f",ratio).." (predicted "..string.format("%.4f",predicted)..") via "..method)
+                            timingLog("Nanami: click at ratio "..string.format("%.4f",ratio).." via "..method)
                             message("Timing click sent; watching for the next prompt...")
                         end
                     elseif ratio <= .72 then
