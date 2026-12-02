@@ -597,6 +597,35 @@ end
 local tab = window:Tab("Timings")
 
 local enabled, alive, clicked = false, true, false
+-- Small event log for the timing features (Nanami, Kokushibo, Black Flash):
+-- <Matcha workspace>/aba-timings-log.txt, written at most every 2 seconds.
+local timingLogLines,timingLogDirty,timingLogFlushAt={},false,0
+local function timingLog(...)
+    local parts={}
+    for i=1,select("#",...) do parts[i]=tostring((select(i,...))) end
+    local now=tick and tick() or os.clock()
+    if #timingLogLines>=400 then table.remove(timingLogLines,1) end
+    timingLogLines[#timingLogLines+1]=string.format("%.3f ",now)..table.concat(parts," ")
+    timingLogDirty=true
+end
+local function flushTimingLog(now)
+    if not timingLogDirty or now<timingLogFlushAt or type(writefile)~="function" then return end
+    timingLogDirty=false;timingLogFlushAt=now+2
+    pcall(writefile,"aba-timings-log.txt",table.concat(timingLogLines,"\n"))
+end
+-- Right click: mouse2click when available, else press+release.
+local function rightClick()
+    if type(mouse2click)=="function" then
+        local ok,result=pcall(mouse2click)
+        return ok and result~=false,"mouse2click"
+    end
+    if type(mouse2press)=="function" and type(mouse2release)=="function" then
+        local ok=pcall(mouse2press)
+        local okRelease=pcall(mouse2release)
+        return ok and okRelease,"mouse2press/release"
+    end
+    return false,"no right-click API"
+end
 -- Matcha builds may omit RunService signals. Keep each subscription owned
 -- by this script and fall back to a cancellable task loop when necessary.
 local inputOwnerToken={}
@@ -1077,7 +1106,7 @@ local kokuTab=tab
 local kokuOn=false
 
 local koku
-resetKokushibo=function() koku={gui=nil,positions={},moved=false,stable=0,fired=false} end
+resetKokushibo=function() koku={gui=nil,positions={},moved=false,stable=0,fired=false,interval=nil,lastChange=nil,logged=false} end
 resetKokushibo()
 kokuTab:Toggle({Name="Auto Kokushibo",Default=false,Callback=function(on)
     kokuOn=on;resetKokushibo()
@@ -1149,17 +1178,32 @@ local function updateKokushibo(now)
     if count==0 then resetKokushibo();return end
     if koku.count~=count then koku.moved=false;koku.stable=0;koku.stoppedAt=nil end
     koku.positions=positions;koku.count=count
+    if not koku.logged then koku.logged=true;timingLog("Kokushibo: eyes appeared, count="..count) end
     if changed then
+        -- Game source (KokushiboCheck): the eyes tween linearly, then the
+        -- right-click window opens the moment they stop. Measure how often the
+        -- positions actually change (the game's frame interval), so a slow
+        -- frame isn't mistaken for the stop. Matcha can read faster than the
+        -- game draws, so two reads inside one frame look "still".
+        if koku.lastChange then
+            local gap=now-koku.lastChange
+            if gap>0 and gap<.25 then koku.interval=koku.interval and math.max(gap,koku.interval*.8) or gap end
+        end
+        koku.lastChange=now
         koku.moved=true;koku.stable=0;koku.stoppedAt=nil;koku.fired=false
     elseif koku.moved then
         koku.stable=koku.stable+1;koku.stoppedAt=koku.stoppedAt or now
     end
     if koku.fired or not koku.stoppedAt then return end
-    if now-koku.stoppedAt>.15 then koku.fired=true;return end
-    if koku.stable>=2 and now-koku.stoppedAt>=.035 and type(mouse2click)=="function" then
+    -- the window lasts a few tenths of a second; don't fire late into nothing
+    if now-koku.stoppedAt>.35 then koku.fired=true;timingLog("Kokushibo: gave up, no click within 0.35s of stop");return end
+    local stillFor=math.max(.045,(koku.interval or .02)*2.5)
+    if koku.stable>=2 and now-koku.stoppedAt>=stillFor then
         if suspendInputBuffer then suspendInputBuffer() end
-        local sent,result=pcall(mouse2click)
-        if sent and result~=false then koku.fired=true end
+        local sent,how=rightClick()
+        if sent then koku.fired=true end
+        timingLog("Kokushibo: right click "..(sent and "sent" or "FAILED").." via "..how
+            ..string.format(" still %.3fs, frame interval %.3fs",now-koku.stoppedAt,koku.interval or -1))
     end
 end
 local function updateOtherTimings()
@@ -1185,6 +1229,7 @@ local function updateOtherTimings()
                         lastProfileClick=now
                         
                         print("[ABA Timings v8] Black Flash zoom click; FOV="..tostring(fov)..", minimum="..tostring(flash.minimum))
+                        timingLog("Black Flash: click, FOV "..tostring(fov).." min "..tostring(flash.minimum))
                     end
                 end
             end
@@ -1221,6 +1266,7 @@ local function locate(character)
     end
     return results
 end
+local nanamiScanAt=0
 local function update()
     if not enabled or not alive then return end
     if type(mouse1click) ~= "function" then message("This runner has no mouse1click API."); return end
@@ -1243,10 +1289,20 @@ local function update()
     end
     local aiming
     pcall(function() aiming=character and character:GetAttribute("NANAMIAIM") end)
-    if not character or (not aiming and now>armedUntil) then
-        prompts={}; message("Waiting for your Nanami move..."); return
+    if not character then prompts={}; message("Waiting for your Nanami move..."); return end
+    local candidates
+    if not aiming and now>armedUntil then
+        -- Not armed by a key press or NANAMIAIM (Matcha may not read that
+        -- attribute, and the aim can outlast 5s): still look for the ratio bar
+        -- itself every 0.15s so a prompt is never missed.
+        if now<nanamiScanAt then prompts={}; message("Waiting for your Nanami move..."); return end
+        nanamiScanAt=now+.15
+        candidates=locate(character)
+        if #candidates==0 then prompts={}; message("Waiting for your Nanami move..."); return end
     end
-    local candidates=locate(character)
+    candidates=candidates or locate(character)
+    -- keep tracking for as long as a ratio bar is on screen
+    if #candidates>0 then armedUntil=math.max(armedUntil,now+1) end
     local seen={}
     local sent=false
     if #candidates == 0 then message("Waiting for the game's ratio bar...") end
@@ -1270,6 +1326,7 @@ local function update()
                             prompt.fired=true;sent=true
                             lastNanamiClick=tick and tick() or os.clock()
                             print("[Nanami Timing v3] Click at "..tostring(ratio).." via "..method)
+                            timingLog("Nanami: click at ratio "..string.format("%.4f",ratio).." via "..method)
                             message("Timing click sent; watching for the next prompt...")
                         end
                     elseif ratio <= .72 then
@@ -2085,6 +2142,7 @@ connection=connectFrame("Heartbeat",function()
         if tostring(err) ~= lastError then lastError=tostring(err); print("[Nanami Timing] "..lastError) end
     end
     local otherOK,otherError=pcall(updateOtherTimings)
+    pcall(flushTimingLog,tick and tick() or os.clock())
     if not otherOK and tostring(otherError)~=lastError then
         lastError=tostring(otherError);print("[ABA Timings] "..lastError)
     end
