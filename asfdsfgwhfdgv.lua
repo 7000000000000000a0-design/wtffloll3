@@ -506,6 +506,35 @@ source=source:gsub('local hint = keyLabel%(toggleVK%) %.%. " hides"','',1)
 local footerChanges
 source,footerChanges=source:gsub('text%(fitText%(hint, SIDEBAR %- 28, 12%), x %+ 16, y %+ h %- 26, C.faint, 12, 5%)','',1)
 assert(footerChanges==1,"Nova footer layout changed")
+-- Matcha autoexec: a RenderStepped connection is accepted but never fires,
+-- and Nova only fell back to a task loop if :Connect() failed. So when the
+-- menu was started from autoexec, Nova never drew the window or saw Right
+-- Shift. Keep the connection, and always run a backup loop that steps Nova
+-- whenever the signal has been quiet for 0.1s (normal runs: no change).
+do
+    local target = "    local okC = pcall(function() conn = RunService.RenderStepped:Connect(step) end)\n"
+        .. "    if not okC or not conn then\n"
+        .. "        task.spawn(function()\n"
+        .. "            while alive do step(); task.wait() end\n"
+        .. "        end)\n"
+        .. "    end"
+    local replacement = "    local __lastStepAt = 0\n"
+        .. "    local function __clock() return (type(tick) == \"function\" and tick()) or os.clock() end\n"
+        .. "    local function __timedStep() __lastStepAt = __clock(); step() end\n"
+        .. "    pcall(function() conn = RunService.RenderStepped:Connect(__timedStep) end)\n"
+        .. "    task.spawn(function()\n"
+        .. "        while alive do\n"
+        .. "            if __clock() - __lastStepAt > 0.1 then __timedStep() end\n"
+        .. "            task.wait()\n"
+        .. "        end\n"
+        .. "    end)"
+    local s, e = source:find(target, 1, true)
+    if s then
+        source = source:sub(1, s - 1) .. replacement .. source:sub(e + 1)
+    else
+        print("[hahahahahaha] Nova frame-loop patch not applied (Nova changed); menu may not draw under autoexec")
+    end
+end
 local toggleLoadChanges,toggleSaveChanges
 source,toggleLoadChanges=source:gsub('if el.Flag and saved%[el.Flag%] ~= nil then',
     'if el.Kind ~= "Toggle" and el.Flag and saved[el.Flag] ~= nil then',1)
