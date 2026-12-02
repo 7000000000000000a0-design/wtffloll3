@@ -1,4 +1,42 @@
 -- Matcha version. Drawing menu provided by Nova (Martinikaws).
+
+-- Background threads: errors inside task.spawn/delay/defer threads used to
+-- print as a bare "attempt to call a nil value" with no line number. Route
+-- every thread through a guard that prints the error with its traceback,
+-- and reports a nil function handed to the scheduler with the caller's line.
+local task = (function(real)
+    if type(real) ~= "table" or type(real.spawn) ~= "function" then return real end
+    local trace = (debug and type(debug.traceback) == "function") and debug.traceback or function(m) return tostring(m) end
+    local function guard(fn, where)
+        if type(fn) == "thread" then return fn end
+        if type(fn) ~= "function" then
+            local caller = trace(where .. " was given " .. type(fn) .. " instead of a function", 3)
+            return function() print("[hahahahahaha] " .. caller) end
+        end
+        return function(...)
+            local ok, err
+            if type(xpcall) == "function" then
+                ok, err = xpcall(fn, function(e) return trace(tostring(e), 2) end, ...)
+            else
+                ok, err = pcall(fn, ...)
+            end
+            if not ok then print("[hahahahahaha] background error: " .. tostring(err)) end
+        end
+    end
+    local wrapped = setmetatable({}, { __index = real })
+    wrapped.spawn = function(fn, ...) return real.spawn(guard(fn, "task.spawn"), ...) end
+    if type(real.defer) == "function" then
+        wrapped.defer = function(fn, ...) return real.defer(guard(fn, "task.defer"), ...) end
+    end
+    if type(real.delay) == "function" then
+        wrapped.delay = function(t, fn, ...) return real.delay(t, guard(fn, "task.delay"), ...) end
+    end
+    return wrapped
+end)(task)
+-- Head Ride used bare wait(); use task.wait so it never depends on a global
+-- wait existing in this executor.
+local wait = (task and type(task.wait) == "function" and task.wait) or wait
+
 local old = _G.NanamiTimingMatcha
 assert(Drawing and type(Drawing.new) == "function", "Matcha Drawing API is required")
 local startupToken={}
