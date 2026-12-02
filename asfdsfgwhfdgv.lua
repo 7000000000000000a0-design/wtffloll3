@@ -1106,7 +1106,7 @@ local kokuTab=tab
 local kokuOn=false
 
 local koku
-resetKokushibo=function() koku={gui=nil,positions={},moved=false,stable=0,fired=false,interval=nil,lastChange=nil,logged=false} end
+resetKokushibo=function() koku={gui=nil,positions={},moved=false,stable=0,fired=false,maxGap=nil,changes=0,lastChange=nil,logged=false,result=nil,resultUntil=nil} end
 resetKokushibo()
 kokuTab:Toggle({Name="Auto Kokushibo",Default=false,Callback=function(on)
     kokuOn=on;resetKokushibo()
@@ -1179,31 +1179,58 @@ local function updateKokushibo(now)
     if koku.count~=count then koku.moved=false;koku.stable=0;koku.stoppedAt=nil end
     koku.positions=positions;koku.count=count
     if not koku.logged then koku.logged=true;timingLog("Kokushibo: eyes appeared, count="..count) end
+    -- Game source (KokushiboCheck): the eyes tween linearly, then the right
+    -- click window opens the moment they stop; a click before that fails.
+    -- Matcha only refreshes these positions every ~0.04-0.08s (the log showed
+    -- it), so "no change on this read" doesn't mean stopped. Use the largest
+    -- gap seen between changes during THIS drift: once nothing has changed
+    -- for 1.25x that, the eyes have stopped (a moving eye would have changed).
+    -- Measured from the last real change, so the click lands ~0.03-0.09s
+    -- after the true stop instead of 0.12-0.23s.
     if changed then
-        -- Game source (KokushiboCheck): the eyes tween linearly, then the
-        -- right-click window opens the moment they stop. Measure how often the
-        -- positions actually change (the game's frame interval), so a slow
-        -- frame isn't mistaken for the stop. Matcha can read faster than the
-        -- game draws, so two reads inside one frame look "still".
         if koku.lastChange then
             local gap=now-koku.lastChange
-            if gap>0 and gap<.25 then koku.interval=koku.interval and math.max(gap,koku.interval*.8) or gap end
+            if gap>0 and gap<.25 then koku.maxGap=math.max(koku.maxGap or 0,gap) end
         end
+        koku.changes=(koku.changes or 0)+1
         koku.lastChange=now
-        koku.moved=true;koku.stable=0;koku.stoppedAt=nil;koku.fired=false
+        koku.moved=true;koku.stable=0;koku.stoppedAt=nil;koku.fired=false;koku.result=nil
     elseif koku.moved then
         koku.stable=koku.stable+1;koku.stoppedAt=koku.stoppedAt or now
     end
-    if koku.fired or not koku.stoppedAt then return end
-    -- the window lasts a few tenths of a second; don't fire late into nothing
-    if now-koku.stoppedAt>.35 then koku.fired=true;timingLog("Kokushibo: gave up, no click within 0.35s of stop");return end
-    local stillFor=math.max(.045,(koku.interval or .02)*2.5)
-    if koku.stable>=2 and now-koku.stoppedAt>=stillFor then
+    -- After the click: read the result back. On a hit the game scales the
+    -- eyes up (UIScale 1.2) and tints them blue; on a miss it scales them down.
+    if koku.fired and koku.resultUntil and not koku.result then
+        local scale
+        for _,eye in ipairs(eyes) do
+            local ok,value=pcall(function()
+                local uiScale=eye:FindFirstChild("UIScale")
+                return uiScale and uiScale.Scale
+            end)
+            if ok and type(value)=="number" then scale=value;break end
+        end
+        if scale and scale>1.03 then koku.result="HIT"
+        elseif scale and scale<.97 then koku.result="MISS"
+        elseif now>koku.resultUntil then koku.result="unknown" end
+        if koku.result then timingLog("Kokushibo: result "..koku.result..(scale and string.format(" (eye scale %.2f)",scale) or "")) end
+        return
+    end
+    if koku.fired or not koku.stoppedAt or not koku.lastChange then return end
+    local still=now-koku.lastChange
+    if still>.45 then koku.fired=true;timingLog("Kokushibo: gave up, no click within 0.45s of stop");return end
+    local threshold
+    if (koku.changes or 0)>=3 and koku.maxGap then
+        threshold=math.min(.2,math.max(.03,koku.maxGap*1.25))
+    else
+        threshold=math.max(.05,(koku.maxGap or .03)*2)
+    end
+    if koku.stable>=1 and still>=threshold then
         if suspendInputBuffer then suspendInputBuffer() end
         local sent,how=rightClick()
-        if sent then koku.fired=true end
+        if sent then koku.fired=true;koku.resultUntil=now+.6 end
         timingLog("Kokushibo: right click "..(sent and "sent" or "FAILED").." via "..how
-            ..string.format(" still %.3fs, frame interval %.3fs",now-koku.stoppedAt,koku.interval or -1))
+            ..string.format(" %.3fs after last move, max gap %.3fs, threshold %.3fs, %d moves",
+                still,koku.maxGap or -1,threshold,koku.changes or 0))
     end
 end
 local function updateOtherTimings()
@@ -1218,10 +1245,26 @@ local function updateOtherTimings()
         elseif type(fov)=="number" then
             if flash.last then
                 local delta=fov-flash.last
-                if delta<-.05 then flash.descending=true end
+                if delta<-.05 then
+                    -- descent speed from changes, for predicting the bottom
+                    if flash.changedAt and now>flash.changedAt then
+                        local rate=-delta/(now-flash.changedAt)
+                        flash.rate=flash.rate and (flash.rate*.5+rate*.5) or rate
+                    end
+                    flash.descending=true
+                end
+                if math.abs(delta)>.0001 then flash.changedAt=now end
                 flash.minimum=math.min(flash.minimum,fov)
-                -- Reference MYABA uses a downward-FOV latch followed by any upward edge.
-                local endpoint=delta>.0001
+                -- Game source (BlackFlashCheck): the zoom tweens linearly down
+                -- to FieldOfView 6, and the click window opens exactly there.
+                -- Matcha's FOV reading can be ~0.04-0.08s old, so predict the
+                -- current FOV from the descent speed and click as it reaches
+                -- the bottom, instead of waiting to SEE it rise (one refresh
+                -- late). Any upward edge still triggers as a fallback.
+                local predicted=fov
+                if flash.rate and flash.changedAt then predicted=fov-flash.rate*(now-flash.changedAt) end
+                local atBottom=flash.descending and fov<15 and predicted<=6.3
+                local endpoint=delta>.0001 or atBottom
                 if flash.descending and endpoint and not flash.fired then
                     local ready=now-lastProfileClick>=m1Cooldown and now-lastNanamiClick>=quietAfterNanami
                     if ready and type(mouse1click)=="function" then
@@ -1229,7 +1272,7 @@ local function updateOtherTimings()
                         lastProfileClick=now
                         
                         print("[ABA Timings v8] Black Flash zoom click; FOV="..tostring(fov)..", minimum="..tostring(flash.minimum))
-                        timingLog("Black Flash: click, FOV "..tostring(fov).." min "..tostring(flash.minimum))
+                        timingLog("Black Flash: click, FOV "..tostring(fov).." predicted "..string.format("%.2f",predicted).." min "..tostring(flash.minimum)..(atBottom and " (predicted bottom)" or " (saw rise)"))
                     end
                 end
             end
@@ -1316,17 +1359,36 @@ local function update()
         if ratio then
             if ratio == ratio and ratio >= -.1 and ratio <= 1.1 then
                 -- A reused GUI can contain multiple timing rounds within one move.
-                if prompt.last and prompt.last >= .65 and ratio < .3 then prompt.fired=false end
+                if prompt.last and prompt.last >= .65 and ratio < .3 then prompt.fired=false;prompt.changedAt=nil;prompt.speed=nil end
+                -- Matcha refreshes this value only every ~0.04-0.08s, and the
+                -- cutter keeps moving meanwhile. Track its speed and the age
+                -- of the reading, and judge where it ACTUALLY is when the click
+                -- lands (reading age + ~0.03s input delay). Game accepts
+                -- |cutter-0.7| < 0.02; aim inside 0.685..0.714 for margin.
+                if prompt.last==nil or math.abs(ratio-prompt.last)>.000001 then
+                    if prompt.last and prompt.changedAt and ratio>prompt.last then
+                        local dt=now-prompt.changedAt
+                        if dt>0 then
+                            local v=(ratio-prompt.last)/dt
+                            prompt.speed=prompt.speed and (prompt.speed*.5+v*.5) or v
+                        end
+                    end
+                    prompt.changedAt=now
+                end
                 prompt.last=ratio
+                local predicted=ratio
+                if prompt.speed and prompt.changedAt then
+                    predicted=ratio+prompt.speed*((now-prompt.changedAt)+.03)
+                end
                 if not prompt.fired then
-                    if math.abs(ratio-.7) < .018 and not sent then
+                    if predicted>=.685 and predicted<=.714 and not sent then
                         if suspendInputBuffer then suspendInputBuffer() end
                         local accepted,result=pcall(mouse1click)
                         if accepted and result~=false then
                             prompt.fired=true;sent=true
                             lastNanamiClick=tick and tick() or os.clock()
                             print("[Nanami Timing v3] Click at "..tostring(ratio).." via "..method)
-                            timingLog("Nanami: click at ratio "..string.format("%.4f",ratio).." via "..method)
+                            timingLog("Nanami: click at ratio "..string.format("%.4f",ratio).." (predicted "..string.format("%.4f",predicted)..") via "..method)
                             message("Timing click sent; watching for the next prompt...")
                         end
                     elseif ratio <= .72 then
