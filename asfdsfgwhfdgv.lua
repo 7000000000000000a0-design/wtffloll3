@@ -79,22 +79,44 @@ do
 end
 if _G.ABAStartupToken~=startupToken then return end
 local memoryLayoutCache={}
+-- Set later by the player ESP: reads a value whose correct answer is known
+-- (your character name attribute) through the raw attribute reader.
+-- Returns true (layout good), false (layout moved) or nil (can't tell yet).
+local layoutProbe
 local function compatibleMemoryLayout()
     if type(getbase)~="function" or type(memory_read)~="function" then return false end
+    -- the probe itself uses the readers that call this function
+    if memoryLayoutCache.probing then return true end
     local ok,valid=pcall(function()
         local base=getbase()
         if type(base)~="number" or base<4096 then return false end
         local now=tick and tick() or os.clock()
         if memoryLayoutCache.base==base and now<(memoryLayoutCache.nextCheck or 0) then return memoryLayoutCache.valid end
-        memoryLayoutCache={base=base,nextCheck=now+.5,valid=false}
+        local probed=memoryLayoutCache.base==base and memoryLayoutCache.probed or nil
+        memoryLayoutCache={base=base,nextCheck=now+.5,valid=false,probed=probed}
         if memory_read("int",base)%65536~=0x5A4D then return false end
         local pe=memory_read("int",base+0x3C)
         if type(pe)~="number" or pe<64 or pe>4096 then return false end
         if memory_read("int",base+pe)~=0x4550 then return false end
-        local valid=memory_read("int",base+pe+8)==1327875843
+        -- The Roblox build these readers were written against.
+        local knownBuild=memory_read("int",base+pe+8)==1327875843
             and memory_read("int",base+pe+24+56)==154566656
-        memoryLayoutCache.valid=valid
-        return valid
+        if knownBuild then memoryLayoutCache.valid=true;return true end
+        -- Any other build (Roblox updates weekly): instead of switching the
+        -- attribute/tag readers off, check live whether they still read a
+        -- known value correctly. A moved layout fails the probe -> stays off.
+        if probed==nil and layoutProbe then
+            memoryLayoutCache.probing=true
+            local pok,result=pcall(layoutProbe)
+            memoryLayoutCache.probing=false
+            if pok and type(result)=="boolean" then
+                probed=result
+                memoryLayoutCache.probed=result
+                print("[hahahahahaha] Memory layout check for this Roblox build: "..(result and "OK, cooldown/guardbreak readers on" or "changed, readers off"))
+            end
+        end
+        memoryLayoutCache.valid=probed==true
+        return memoryLayoutCache.valid
     end)
     return ok and valid==true
 end
@@ -2977,6 +2999,26 @@ local function mountPlayerESP()
         if ok and value~=nil then return value end
         local success,attributes=pcall(function() return parent:GetAttributes() end)
         if success and type(attributes)=="table" and attributes[name]~=nil then return attributes[name] end
+    end
+    -- Live check used by compatibleMemoryLayout() on Roblox builds other than
+    -- the one the raw readers were written for: read your character's name
+    -- attribute through the raw reader and see if it's correct.
+    layoutProbe=function()
+        local me=players.LocalPlayer
+        local character=me and me.Character
+        if not character then return nil end
+        for _,holder in ipairs({character,me}) do
+            for _,key in ipairs({"SpawnChar","LastLoadedChar"}) do
+                local raw=componentCooldown(holder,key,true)
+                if type(raw)=="string" then
+                    local expected=attribute(holder,key)
+                    if type(expected)=="string" and expected~="" then return raw==expected end
+                    -- Matcha can't confirm it another way: accept a clean name
+                    return #raw>=2 and #raw<=60 and not raw:find("[%c\128-\255]")
+                end
+            end
+        end
+        return nil
     end
     local function numeric(parent,name)
         local value=attribute(parent,name)
