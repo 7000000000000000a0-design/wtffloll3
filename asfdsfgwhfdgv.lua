@@ -1295,7 +1295,12 @@ local function updateOtherTimings()
                 local predicted=fov
                 if flash.rate and flash.changedAt then predicted=fov-flash.rate*(now-flash.changedAt) end
                 local atBottom=flash.descending and fov<15 and predicted<=6.3
-                local endpoint=delta>.0001 or atBottom
+                -- Only a real Black Flash zooms to FOV 6. Other moves' camera
+                -- zooms (e.g. down to 50 and back) used to trigger the rise
+                -- fallback and send an unwanted click; require the zoom to have
+                -- gone deep (<=15 allows for Matcha's ~0.07s read lag).
+                local deepEnough=flash.minimum<=15
+                local endpoint=(delta>.0001 and deepEnough) or atBottom
                 if flash.descending and endpoint and not flash.fired then
                     local ready=now-lastProfileClick>=m1Cooldown and now-lastNanamiClick>=quietAfterNanami
                     if ready and type(mouse1click)=="function" then
