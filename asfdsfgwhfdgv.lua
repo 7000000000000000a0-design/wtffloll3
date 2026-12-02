@@ -1276,31 +1276,19 @@ local function updateOtherTimings()
         elseif type(fov)=="number" then
             if flash.last then
                 local delta=fov-flash.last
-                if delta<-.05 then
-                    -- descent speed from changes, for predicting the bottom
-                    if flash.changedAt and now>flash.changedAt then
-                        local rate=-delta/(now-flash.changedAt)
-                        flash.rate=flash.rate and (flash.rate*.5+rate*.5) or rate
-                    end
-                    flash.descending=true
-                end
-                if math.abs(delta)>.0001 then flash.changedAt=now end
+                if delta<-.05 then flash.descending=true end
                 flash.minimum=math.min(flash.minimum,fov)
-                -- Game source (BlackFlashCheck): the zoom tweens linearly down
-                -- to FieldOfView 6, and the click window opens exactly there.
-                -- Matcha's FOV reading can be ~0.04-0.08s old, so predict the
-                -- current FOV from the descent speed and click as it reaches
-                -- the bottom, instead of waiting to SEE it rise (one refresh
-                -- late). Any upward edge still triggers as a fallback.
-                local predicted=fov
-                if flash.rate and flash.changedAt then predicted=fov-flash.rate*(now-flash.changedAt) end
-                local atBottom=flash.descending and fov<15 and predicted<=6.3
-                -- Only a real Black Flash zooms to FOV 6. Other moves' camera
-                -- zooms (e.g. down to 50 and back) used to trigger the rise
-                -- fallback and send an unwanted click; require the zoom to have
-                -- gone deep (<=15 allows for Matcha's ~0.07s read lag).
+                -- Game source (BlackFlashCheck): the zoom tweens down to FOV
+                -- 6, and the click window opens on the game tick AFTER the
+                -- zoom finishes, as it starts zooming back out. Click on the
+                -- first frame the FOV rises (window definitely open). Clicking
+                -- the instant it reads 6 could land a hair early, which the
+                -- game locks as a fail.
+                -- Only a real Black Flash zooms to FOV 6; other moves' zooms
+                -- (e.g. to 50 and back) must not trigger, so require the zoom
+                -- to have gone deep (<=15 allows for Matcha's read lag).
                 local deepEnough=flash.minimum<=15
-                local endpoint=(delta>.0001 and deepEnough) or atBottom
+                local endpoint=delta>.0001 and deepEnough
                 if flash.descending and endpoint and not flash.fired then
                     local ready=now-lastProfileClick>=m1Cooldown and now-lastNanamiClick>=quietAfterNanami
                     if ready and type(mouse1click)=="function" then
@@ -1308,7 +1296,7 @@ local function updateOtherTimings()
                         lastProfileClick=now
                         
                         print("[ABA Timings v8] Black Flash zoom click; FOV="..tostring(fov)..", minimum="..tostring(flash.minimum))
-                        timingLog("Black Flash: click, FOV "..tostring(fov).." predicted "..string.format("%.2f",predicted).." min "..tostring(flash.minimum)..(atBottom and " (predicted bottom)" or " (saw rise)"))
+                        timingLog("Black Flash: click on rise, FOV "..tostring(fov).." min "..tostring(flash.minimum))
                     end
                 end
             end
