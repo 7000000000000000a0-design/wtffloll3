@@ -547,6 +547,7 @@ pcall(function()
     if type(httpget)=="function" then colorWheelImage=httpget(wheelURL)else colorWheelImage=game:HttpGet(wheelURL)end
 end)
 local positionOffset,guiSizeOffset,visualEngineOffset,viewMatrixOffset,renderDimensionsOffset,partPrimitiveOffset,primitivePositionOffset
+local cameraFovOffset
 -- Matcha's screen coordinates can be unreliable on rotated BillboardGui bars.
 -- The reference script reads the UDim2 X.Scale float instead; never write memory.
 if type(memory_read) == "function" then
@@ -583,6 +584,9 @@ if type(memory_read) == "function" then
             renderDimensionsOffset=tonumber(visual.Dimensions)
         end
     end
+    local camera=ok and data and data.Offsets and data.Offsets.Camera
+    local fovOffset=type(camera)=="table" and tonumber(camera.FieldOfView)
+    if fovOffset and fovOffset>0 and fovOffset<8192 and fovOffset%4==0 then cameraFovOffset=fovOffset end
 end
 if _G.ABAStartupToken~=startupToken then return end
 local previousNova,previousDrawings=_G.Nova,_G.ABATimingOwnedDrawings
@@ -1264,13 +1268,46 @@ local function updateKokushibo(now)
                 still,koku.maxGap or -1,threshold,koku.changes or 0))
     end
 end
+-- Camera FOV straight from memory. Matcha's cam.FieldOfView only refreshes
+-- every ~0.07s, and after a Black Flash the camera snaps back from 6 to 70
+-- in about that long, so the first rise it showed was often 61-70 with the
+-- window nearly over (6 of 15 Yuji clicks in the log). The memory value is
+-- current on every read. Its unit (degrees or radians) is calibrated against
+-- the property while the camera is still; until then the property is used.
+local fovScale,fovCalibrationHits=nil,0
+local function readFov(cam)
+    local property
+    pcall(function() property=cam.FieldOfView end)
+    if not cameraFovOffset or type(memory_read)~="function" then return property,"property" end
+    local okRaw,raw=pcall(function() return memory_read("float",cam.Address+cameraFovOffset) end)
+    if not okRaw or type(raw)~="number" or raw~=raw then return property,"property" end
+    if not fovScale and type(property)=="number" and property>=40 and property<=120 then
+        local degrees=math.abs(raw-property)<.5
+        local radians=math.abs(raw*57.29578-property)<.5
+        if degrees or radians then
+            fovCalibrationHits=fovCalibrationHits+1
+            if fovCalibrationHits>=10 then
+                fovScale=degrees and 1 or 57.29578
+                timingLog("Black Flash: camera FOV read from memory ("..(degrees and "degrees" or "radians")..")")
+            end
+        else
+            fovCalibrationHits=0
+        end
+    end
+    if fovScale then
+        local value=raw*fovScale
+        if value>=1 and value<=120 then return value,"memory" end
+    end
+    return property,"property"
+end
 local function updateOtherTimings()
     if not alive or macroBusy or whitelistBlocksInput() then suspendCameraTimings();return end
     cameraTimingSuspended=false
     local now=tick and tick() or os.clock()
     if cameraTimingsOn then
         local cam=world.CurrentCamera
-        local fov=cam and cam.FieldOfView
+        local fov,fovSource
+        if cam then fov,fovSource=readFov(cam) end
         if cam and updateGTCamera(cam,now) then
             flash={last=nil,minimum=math.huge,descending=false,fired=false}
         elseif type(fov)=="number" then
@@ -1296,7 +1333,7 @@ local function updateOtherTimings()
                         lastProfileClick=now
                         
                         print("[ABA Timings v8] Black Flash zoom click; FOV="..tostring(fov)..", minimum="..tostring(flash.minimum))
-                        timingLog("Black Flash: click on rise, FOV "..tostring(fov).." min "..tostring(flash.minimum))
+                        timingLog("Black Flash: click on rise, FOV "..string.format("%.1f",fov).." min "..string.format("%.1f",flash.minimum).." via "..tostring(fovSource))
                     end
                 end
             end
