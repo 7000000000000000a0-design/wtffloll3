@@ -2355,13 +2355,25 @@ local function mountHeadRide()
         end)
         return ok and valid==true
     end
-    local velocityPart
+    -- Crash safety: in Matcha, setting a property writes straight into
+    -- Roblox's memory. Writing to a part that was just destroyed (death,
+    -- respawn, teleport) writes into freed memory and can crash the game, and
+    -- pcall can't prevent that. So only ever write to the part that is, right
+    -- now, the living local character's root part, compared by address
+    -- (Matcha returns a new wrapper object on every read).
+    local function addressOf(object)
+        local ok,address=pcall(function() return object.Address end)
+        if ok and type(address)=="number" and address>4096 then return address end
+    end
+    local liveRootAddress -- defined after myRoot/isAlive below
+    local velocityPart,velocityAddress
     local function stopRideVelocity()
-        local part=velocityPart
-        velocityPart=nil
-        if not part then return end
-        local attached,parent=pcall(function() return part.Parent end)
-        if not attached or parent==nil then return end
+        local part,address=velocityPart,velocityAddress
+        velocityPart,velocityAddress=nil,nil
+        if not part or not address then return end
+        -- the part we sped up must still be our live root; otherwise it's gone
+        -- (or about to be) and writing to it is what crashes the game
+        if not liveRootAddress or liveRootAddress()~=address then return end
         local zero=Vector3.new(0,0,0)
         pcall(function() part.AssemblyLinearVelocity=zero end)
         pcall(function() part.Velocity=zero end)
@@ -2421,6 +2433,20 @@ local function mountHeadRide()
         if not hum then return false end
         local hp = safe(function() return hum.Health end, 0) or 0
         return hp > 0
+    end
+    -- address of the living local root part right now (nil while dead,
+    -- respawning or teleporting); every physics write is checked against it
+    liveRootAddress=function()
+        LocalPlayer=players.LocalPlayer
+        if not isAlive(LocalPlayer) then return nil end
+        local root=myRoot()
+        local address=root and addressOf(root)
+        if not address then return nil end
+        -- the root must still be parented to our current character
+        local character=charOf(LocalPlayer)
+        local parent=safe(function() return root.Parent end,nil)
+        if not character or not parent or addressOf(parent)~=addressOf(character) then return nil end
+        return address
     end
 
     local function sameTeam(plr)
@@ -2645,6 +2671,8 @@ local function mountHeadRide()
                 dest = goal
             end
             if not finiteVector(dest) then stopRideVelocity();lastStatus="invalid movement reading";return end
+            -- re-check right before writing: never write to a part that just died
+            if liveRootAddress()~=addressOf(me) then stopRideVelocity();lastStatus="character changed";return end
             if pcall(function() me.Position = dest end) then
                 stepCount = stepCount + 1
                 lastStatus = arrived and "riding (position)" or "climbing"
@@ -2658,13 +2686,16 @@ local function mountHeadRide()
                 want = want.Unit * climb
             end
             if not finiteVector(want,10000) then stopRideVelocity();lastStatus="invalid velocity reading";return end
-            if velocityPart and velocityPart~=me then stopRideVelocity() end
+            local meAddress=liveRootAddress()
+            if not meAddress or meAddress~=addressOf(me) then stopRideVelocity();lastStatus="character changed";return end
+            -- compare by address: Matcha returns a new wrapper every read
+            if velocityAddress and velocityAddress~=meAddress then stopRideVelocity() end
             local ok = pcall(function() me.AssemblyLinearVelocity = want end)
             if not ok then
                 ok = pcall(function() me.Velocity = want end)
             end
             if ok then
-                velocityPart=me
+                velocityPart,velocityAddress=me,meAddress
                 stepCount = stepCount + 1
                 lastStatus = arrived and "riding (velocity)" or "climbing"
             else
@@ -2898,6 +2929,10 @@ local function mountHeadRide()
                 local before = safe(function() return r.Position end, nil)
                 if not before then
                     notify("Cannot read Position at all", "Head Ride", 4)
+                    return
+                end
+                if liveRootAddress()~=addressOf(r) then
+                    notify("Character not ready", "Head Ride", 3)
                     return
                 end
                 pcall(function() r.Position = before + Vector3.new(0, 6, 0) end)
