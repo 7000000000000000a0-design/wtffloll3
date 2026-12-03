@@ -772,6 +772,7 @@ local armedUntil,lastKeys,lastNanamiCharacter=0,{},nil
 local connection, lastStatus, lastError
 local destroyHeadRide
 local stopAutoMiku
+local releaseRopeKey
 local destroyMahoragaCounter
 local destroyPlayerESP
 local destroyPlayersTab
@@ -802,6 +803,7 @@ function state.Destroy()
     if destroyMahoragaCounter then pcall(destroyMahoragaCounter) end
     if destroyHeadRide then pcall(destroyHeadRide) end
     if stopAutoMiku then pcall(stopAutoMiku) end
+    if releaseRopeKey then pcall(releaseRopeKey) end
     if connection then pcall(function()connection:Disconnect()end);connection=nil end
     pcall(function()window:Toggle(false)end)
     pcall(function()window:Destroy()end)
@@ -1128,7 +1130,68 @@ end})
 
 local resetKokushibo
 local cameraTimingSuspended=false
+-- Luffy Gear 5 jump rope (game module LfyJumpRope). Each Space press does
+-- one 0.3s hop (presses mid-hop are ignored). Every time the rope's "Trip"
+-- keyframe hits, being in the air counts a jump (the rope then speeds up,
+-- 0.4 -> 2.0); being on the ground is a trip, and 2 trips end it (5s max).
+-- So the best play at every speed is to start the next hop the instant the
+-- last one lands: tap Space every other frame while the minigame is up.
+-- It's detected by its "JUMP OVER THE ROPE!" label; the game also hides the
+-- HUD meanwhile, so the PlayerGui is only scanned while the HUD is hidden.
+local ropeOn=false
+local rope={active=false,down=false,checkAt=0,startedAt=0,presses=0}
+releaseRopeKey=function()
+    if rope.down and type(keyrelease)=="function" then pcall(keyrelease,0x20) end
+    rope.down=false
+end
+local function jumpRopeActive()
+    local player=players.LocalPlayer
+    local pg=player and player:FindFirstChild("PlayerGui")
+    if not pg then return false end
+    local hud=pg:FindFirstChild("HUD")
+    local hudOn
+    pcall(function() hudOn=hud and hud.Enabled end)
+    if hudOn==true then return false end
+    local ok,items=pcall(function() return pg:GetChildren() end)
+    if not ok or type(items)~="table" then return false end
+    for _,item in ipairs(items) do
+        local isGui=false
+        pcall(function() isGui=item.Name=="ScreenGui" end)
+        if isGui then
+            local text
+            pcall(function()
+                local label=item:FindFirstChild("TextLabel")
+                text=label and label.Text
+            end)
+            if text=="JUMP OVER THE ROPE!" then return true end
+        end
+    end
+    return false
+end
+local function updateJumpRope(now)
+    -- check for the minigame every 0.1s while idle, 0.25s while running
+    if now>=rope.checkAt then
+        local active=jumpRopeActive()
+        rope.checkAt=now+(active and .25 or .1)
+        if active and not rope.active then
+            rope.active=true;rope.startedAt=now;rope.presses=0
+            timingLog("Jump rope: started")
+        elseif not active and rope.active then
+            rope.active=false;releaseRopeKey()
+            timingLog(string.format("Jump rope: ended after %.1fs, %d presses",now-rope.startedAt,rope.presses))
+        end
+    end
+    if not rope.active then return end
+    if type(keypress)~="function" or type(keyrelease)~="function" then return end
+    -- alternate press / release each frame (one frame down so Roblox sees it)
+    if rope.down then
+        releaseRopeKey()
+    else
+        if pcall(keypress,0x20) then rope.down=true;rope.presses=rope.presses+1 end
+    end
+end
 local function suspendCameraTimings()
+    if releaseRopeKey then releaseRopeKey() end
     if not cameraTimingSuspended then
         if resetKokushibo then resetKokushibo() end
         prompts={};armedUntil=0
@@ -1172,6 +1235,10 @@ kokuTab:Toggle({Name="Auto Miku",Default=false,Callback=function(on)
         end)
         if not ok then print("[Auto Miku] failed to load: "..tostring(err)) end
     end)
+end})
+kokuTab:Toggle({Name="Auto Jump Rope (Luffy G5)",Default=false,Callback=function(on)
+    ropeOn=on
+    if not on then rope.active=false;releaseRopeKey() end
 end})
 local function localXY(obj)
     local function finite(value) return type(value)=="number" and value==value and math.abs(value)<math.huge end
@@ -1342,6 +1409,7 @@ local function updateOtherTimings()
         end
     end
     if kokuOn then updateKokushibo(now) end
+    if ropeOn then updateJumpRope(now) end
 end
 
 local function child(parent,name) return parent and parent:FindFirstChild(name) end
