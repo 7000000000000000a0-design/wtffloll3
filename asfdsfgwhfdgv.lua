@@ -1168,6 +1168,34 @@ local function jumpRopeActive()
     end
     return false
 end
+-- The shared timing loop only ran ~6-7 times a second in Matcha (the log
+-- showed 10 presses in 3.1s), far too slow for 0.3s hops. Tap from a
+-- dedicated loop instead: press, one tick, release, one tick.
+local function startRopeTapper()
+    if rope.tapping then return end
+    if type(keypress)~="function" or type(keyrelease)~="function" then
+        timingLog("Jump rope: no keypress API");return
+    end
+    local spawnFn=task and task.spawn or spawn
+    local waitFn=task and task.wait or wait
+    if type(spawnFn)~="function" or type(waitFn)~="function" then return end
+    rope.tapping=true
+    spawnFn(function()
+        while rope.active and ropeOn and alive do
+            if cameraTimingSuspended then
+                -- menu open / Roblox unfocused / chat: never hold Space
+                releaseRopeKey();waitFn()
+            else
+                if pcall(keypress,0x20) then rope.down=true;rope.presses=rope.presses+1 end
+                waitFn()
+                releaseRopeKey()
+                waitFn()
+            end
+        end
+        releaseRopeKey()
+        rope.tapping=false
+    end)
+end
 local function updateJumpRope(now)
     -- check for the minigame every 0.1s while idle, 0.25s while running
     if now>=rope.checkAt then
@@ -1176,18 +1204,12 @@ local function updateJumpRope(now)
         if active and not rope.active then
             rope.active=true;rope.startedAt=now;rope.presses=0
             timingLog("Jump rope: started")
+            startRopeTapper()
         elseif not active and rope.active then
             rope.active=false;releaseRopeKey()
-            timingLog(string.format("Jump rope: ended after %.1fs, %d presses",now-rope.startedAt,rope.presses))
+            local took=now-rope.startedAt
+            timingLog(string.format("Jump rope: ended after %.1fs, %d presses (%.0f/s)",took,rope.presses,took>0 and rope.presses/took or 0))
         end
-    end
-    if not rope.active then return end
-    if type(keypress)~="function" or type(keyrelease)~="function" then return end
-    -- alternate press / release each frame (one frame down so Roblox sees it)
-    if rope.down then
-        releaseRopeKey()
-    else
-        if pcall(keypress,0x20) then rope.down=true;rope.presses=rope.presses+1 end
     end
 end
 local function suspendCameraTimings()
