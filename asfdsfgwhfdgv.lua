@@ -453,6 +453,17 @@ end
 -- Track only objects created by this copy of Nova, without replacing global Drawing.
 -- Matcha may not run short-lived spawned button callbacks reliably.
 source=source:gsub("task%.spawn%(callback, el%)","callback(el)")
+-- Every toggle starts OFF when the menu opens: ignore saved toggle states and
+-- "on" defaults. Player whitelist rows are a saved list, not a feature, so
+-- they keep their saved value.
+do
+    local find='        startValue(el, o.Default == true or o.CurrentValue == true, function(v) return v == true end)\n'
+    local replace='        if el.Flag and tostring(el.Flag):sub(1,17) == "player_whitelist_" then\n'
+        ..'            startValue(el, o.Default == true or o.CurrentValue == true, function(v) return v == true end)\n'
+        ..'        else el.Value = false end\n'
+    local i,j=source:find(find,1,true)
+    if i then source=source:sub(1,i-1)..replace..source:sub(j+1) end
+end
 -- A button can unload during frame(); remove anything drawn later in that frame.
 source=source:gsub("local ok, err = pcall%(frame%)","local ok, err = pcall(frame)\n        if not alive then pcall(wipe) end")
 source=source:gsub("Drawing%.new","abaOwnedDrawingNew")
