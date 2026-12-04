@@ -1213,7 +1213,7 @@ end
 -- A success raises the hop height by 0.5 at the exact Trip moment; spotting
 -- that re-syncs the schedule (removes the start-detection error).
 -- Simulated against the game's rules: median 16 jumps in 5s (perfect play
--- 16), at most ~2.8 presses/s. Hard cap: never more than 4 presses in 1s.
+-- 16), at most ~2.8 presses/s. Hard cap: never more than 5 presses in 1s.
 local ROPE_L,ROPE_TRIP,ROPE_START,ROPE_S0,ROPE_DS,ROPE_SMAX=.3833,.1,.2,.4,.2,2
 local function ropeRootY()
     local player=players.LocalPlayer
@@ -1232,7 +1232,8 @@ local function ropeRootY()
     if ok and type(y)=="number" then return y end
 end
 local function runRopeSession(tplay,clock,waitFn)
-    local P={speed=ROPE_S0,k=0,rise=.035,air=.28,wasAir=false}
+    local P={speed=ROPE_S0,k=0,rise=.035,air=.28,wasAir=false,lead=.02,earlySent=false,earlyIgnored=false}
+    rope.early,rope.earlyMissed=0,0
     local sawScriptable=false
     P.nextTrip=tplay+(ROPE_L-ROPE_START)/ROPE_S0+ROPE_TRIP/ROPE_S0
     local M=.02
@@ -1258,7 +1259,7 @@ local function runRopeSession(tplay,clock,waitFn)
     local started,guiCheck=clock(),clock()
     while ropeOn and alive do
         local now=clock()
-        if rope.down and now-downAt>=.03 then releaseRopeKey() end
+        if rope.down and now-downAt>=.02 then releaseRopeKey() end
         if now-guiCheck>=.05 then
             guiCheck=now
             -- the game restores the camera (and HUD) at the end
@@ -1280,12 +1281,20 @@ local function runRopeSession(tplay,clock,waitFn)
             local airborne=height~=nil and height>=.1
             -- learn our real lift-off delay and airborne time
             if airborne and not P.wasAir then
+                -- early press feedback: ignored (too soon, we landed first)
+                -- -> press a bit later next time; accepted -> a bit earlier
+                if P.earlySent then
+                    if P.earlyIgnored then P.lead=math.max(0,P.lead-.006);rope.earlyMissed=rope.earlyMissed+1
+                    else P.lead=math.min(.06,P.lead+.002) end
+                end
+                P.earlySent,P.earlyIgnored=false,false
                 P.liftAt=now;P.prevImplied=nil;P.lastH=nil
                 if P.pressedAt then
                     local r=now-P.pressedAt
                     if r>0 and r<.2 then P.rise=P.rise*.5+r*.5 end
                 end
             elseif not airborne and P.wasAir and P.liftAt then
+                if P.earlySent then P.earlyIgnored=true end
                 local a=now-P.liftAt
                 if a>.15 and a<.4 then P.air=P.air*.5+a*.5 end
                 P.pressedAt=nil
@@ -1311,8 +1320,18 @@ local function runRopeSession(tplay,clock,waitFn)
             end
             advance(now)
             local press=false
-            local waitingLift=P.pressedAt and now-P.pressedAt<P.rise+.06
-            if baseY and not airborne and not waitingLift then
+            local waitingLift=P.pressedAt and now-P.pressedAt<P.rise+.06 and not P.earlyIgnored
+            local fast=ROPE_L/P.speed<.36 and P.k>=3
+            local early=false
+            if fast and airborne and P.liftAt and not P.earlySent and now>=P.liftAt+P.air-P.lead then
+                -- Fast rope: waiting to SEE the landing before pressing
+                -- leaves us on the ground for our read delay + input delay,
+                -- long enough for a Trip to catch us. Press just before the
+                -- predicted landing instead (the hop is a fixed 0.3s), so the
+                -- next hop starts right as this one ends. If it arrives too
+                -- soon the game ignores it and we press again on landing.
+                press,early=true,true
+            elseif baseY and not airborne and not waitingLift then
                 local ts=trips(now+P.rise)
                 local T=ts[1]
                 if ROPE_L/P.speed<.36 and P.k>=3 then
@@ -1353,9 +1372,11 @@ local function runRopeSession(tplay,clock,waitFn)
             end
             if press and not rope.down then
                 while recent[1] and now-recent[1]>1 do table.remove(recent,1) end
-                if #recent<4 and pcall(keypress,0x20) then
+                if #recent<5 and pcall(keypress,0x20) then
                     recent[#recent+1]=now
                     rope.down=true;downAt=now;P.pressedAt=now
+                    P.earlyIgnored=false
+                    if early then P.earlySent=true;rope.early=rope.early+1 end
                     rope.presses=rope.presses+1
                 end
             end
@@ -1409,8 +1430,8 @@ local function startRopeWatcher()
                 local jumps=runRopeSession(tplay,clock,waitFn)
                 rope.active=false
                 local took=clock()-tplay
-                timingLog(string.format("Jump rope: ended after %.1fs, about %d jumps, %d presses (%.1f/s), %d re-syncs",
-                    took,jumps,rope.presses,took>0 and rope.presses/took or 0,rope.resyncs))
+                timingLog(string.format("Jump rope: ended after %.1fs, about %d jumps, %d presses (%.1f/s), %d re-syncs, %d early presses (%d too soon)",
+                    took,jumps,rope.presses,took>0 and rope.presses/took or 0,rope.resyncs,rope.early or 0,rope.earlyMissed or 0))
                 -- don't restart on the same minigame while it closes
                 local deadline=clock()+3
                 while ropeOn and alive and clock()<deadline
@@ -1732,7 +1753,13 @@ local function update()
                 -- the actual value inside the zone, with a small margin. (A
                 -- speed-based prediction here clicked at 0.65-0.68: too early.)
                 if not prompt.fired then
-                    if ratio>=.684 and ratio<=.716 and not sent then
+                    -- The game judges a click by the cutter's value one frame
+                    -- BEFORE the one drawn (u44 is set from the old value), and
+                    -- a click outside the zone is an instant fail. Clicks at
+                    -- 0.684-0.686 sat right on the edge and sometimes failed at
+                    -- lower FPS, so aim for the middle: the cutter crawls (8x
+                    -- slower) there, leaving ~0.2s of safe time either side.
+                    if ratio>=.692 and ratio<=.719 and not sent then
                         if suspendInputBuffer then suspendInputBuffer() end
                         local accepted,result=pcall(mouse1click)
                         if accepted and result~=false then
