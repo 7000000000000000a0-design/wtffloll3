@@ -1144,14 +1144,23 @@ releaseRopeKey=function()
     if rope.down and type(keyrelease)=="function" then pcall(keyrelease,0x20) end
     rope.down=false
 end
+-- The game's HUD turns off as the minigame's first step (0.1s before the
+-- rope starts) and back on at its end. That's a property of an existing
+-- object, so unlike the new screen it can't lag behind in Matcha's child
+-- list (which delayed the start by up to ~1s and broke some runs).
+local function hudEnabled()
+    local on
+    pcall(function()
+        local pg=players.LocalPlayer:FindFirstChild("PlayerGui")
+        local hud=pg and pg:FindFirstChild("HUD")
+        if hud then on=hud.Enabled end
+    end)
+    return on
+end
 local function jumpRopeActive()
     local player=players.LocalPlayer
     local pg=player and player:FindFirstChild("PlayerGui")
     if not pg then return false end
-    local hud=pg:FindFirstChild("HUD")
-    local hudOn
-    pcall(function() hudOn=hud and hud.Enabled end)
-    if hudOn==true then return false end
     local ok,items=pcall(function() return pg:GetChildren() end)
     if not ok or type(items)~="table" then return false end
     for _,item in ipairs(items) do
@@ -1199,7 +1208,7 @@ local function ropeRootY()
 end
 local function runRopeSession(tDetect,clock,waitFn)
     local P={speed=ROPE_S0,k=0,rise=.035,air=.28,wasAir=false}
-    local tplay=tDetect-.03+.108
+    local tplay=tDetect-.01+.108   -- HUD seen off ~10ms late on average; rope starts 0.1s + a frame later
     P.nextTrip=tplay+(ROPE_L-ROPE_START)/ROPE_S0+ROPE_TRIP/ROPE_S0
     local M=.02
     local function advance(now)
@@ -1225,9 +1234,9 @@ local function runRopeSession(tDetect,clock,waitFn)
     while ropeOn and alive do
         local now=clock()
         if rope.down and now-downAt>=.03 then releaseRopeKey() end
-        if now-guiCheck>=.1 then
+        if now-guiCheck>=.05 then
             guiCheck=now
-            if not jumpRopeActive() then break end
+            if hudEnabled()==true then break end   -- game re-enables the HUD at the end
         end
         if now-started>7 then break end
         if cameraTimingSuspended then
@@ -1338,19 +1347,35 @@ local function startRopeWatcher()
     rope.watching=true
     spawnFn(function()
         local clock=tick or os.clock
+        local hudOffAt,lastScan=nil,0
         while ropeOn and alive do
-            if jumpRopeActive() then
-                local t0=clock()
+            local now=clock()
+            local hudOn=hudEnabled()
+            if hudOn==false then
+                hudOffAt=hudOffAt or now
+            else
+                hudOffAt=nil
+            end
+            -- confirm it's the jump rope (other moves hide the HUD too); the
+            -- screen may show up late, but the timing is anchored to hudOffAt
+            local confirmed=false
+            if hudOffAt and now-hudOffAt<3 and now-lastScan>=.05 then
+                lastScan=now
+                confirmed=jumpRopeActive()
+            end
+            if confirmed then
+                local t0=hudOffAt
                 rope.active=true;rope.presses=0;rope.resyncs=0
-                timingLog("Jump rope: started")
+                timingLog(string.format("Jump rope: started (screen confirmed %.2fs after the HUD turned off)",now-t0))
                 local jumps=runRopeSession(t0,clock,waitFn)
                 rope.active=false
                 local took=clock()-t0
                 timingLog(string.format("Jump rope: ended after %.1fs, about %d jumps, %d presses (%.1f/s), %d re-syncs",
                     took,jumps,rope.presses,took>0 and rope.presses/took or 0,rope.resyncs))
-                -- don't restart on the same screen while it closes
+                -- don't restart until the HUD is back on (minigame over)
                 local deadline=clock()+3
-                while ropeOn and alive and jumpRopeActive() and clock()<deadline do waitFn(.1) end
+                while ropeOn and alive and hudEnabled()==false and clock()<deadline do waitFn(.1) end
+                hudOffAt=nil
             end
             waitFn(.02)
         end
