@@ -613,7 +613,7 @@ end
 _G.ABATimingOwnedDrawings=ownedDrawings
 _G.Nova=Nova
 local state
-local windowOK,window=pcall(function() return Nova:CreateWindow({Title="hahahahahaha", ColorWheelImage=colorWheelImage, Folder="hahahahahaha", ConfigName="menu-colors", ToggleKey="RightShift", Open=false, Size={480,380}, OnUnload=function()
+local windowOK,window=pcall(function() return Nova:CreateWindow({Title="hahahahahaha", ColorWheelImage=colorWheelImage, Folder="hahahahahaha", ConfigName="menu-colors", ToggleKey="RightShift", Open=false, Size={520,480}, OnUnload=function()
     if state then state.Destroy() end
 end}) end)
 if not windowOK or not window then
