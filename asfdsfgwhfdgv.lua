@@ -548,6 +548,7 @@ pcall(function()
 end)
 local positionOffset,guiSizeOffset,visualEngineOffset,viewMatrixOffset,renderDimensionsOffset,partPrimitiveOffset,primitivePositionOffset
 local cameraFovOffset,cameraTypeOffset
+local animOffsets -- Animator/AnimationTrack/Animation offsets (Auto Block)
 -- Matcha's screen coordinates can be unreliable on rotated BillboardGui bars.
 -- The reference script reads the UDim2 X.Scale float instead; never write memory.
 if type(memory_read) == "function" then
@@ -589,6 +590,14 @@ if type(memory_read) == "function" then
     if fovOffset and fovOffset>0 and fovOffset<8192 and fovOffset%4==0 then cameraFovOffset=fovOffset end
     local typeOffset=type(camera)=="table" and tonumber(camera.CameraType)
     if typeOffset and typeOffset>0 and typeOffset<8192 and typeOffset%4==0 then cameraTypeOffset=typeOffset end
+    pcall(function()
+        local a=offsets.Animator and tonumber(offsets.Animator.ActiveAnimations)
+        local t=offsets.AnimationTrack
+        local m=offsets.Misc and tonumber(offsets.Misc.AnimationId)
+        if a and t and m and tonumber(t.Animation) and tonumber(t.TimePosition) and tonumber(t.Speed) then
+            animOffsets={active=a,anim=tonumber(t.Animation),time=tonumber(t.TimePosition),speed=tonumber(t.Speed),animId=m}
+        end
+    end)
 end
 if _G.ABAStartupToken~=startupToken then return end
 local previousNova,previousDrawings=_G.Nova,_G.ABATimingOwnedDrawings
@@ -782,6 +791,7 @@ local releaseMacroInputs
 local macroBusy=false
 local destroyInputBuffer,suspendInputBuffer,inputBufferToggleKey
 local destroyBlockWatcher,blockDetectionHeld,blockDetectionClaimsKey
+local destroyAutoBlock
 
 local function message(text)
     if text~=lastStatus then
@@ -798,6 +808,7 @@ function state.Destroy()
     if not alive then return end
     alive=false; enabled=false
     if destroyBlockWatcher then pcall(destroyBlockWatcher) end
+    if destroyAutoBlock then pcall(destroyAutoBlock) end
     if releaseMacroInputs then pcall(releaseMacroInputs) end
     if destroyInputBuffer then pcall(destroyInputBuffer) end
     if destroyPlayersTab then pcall(destroyPlayersTab) end
@@ -2411,6 +2422,230 @@ local function mountBlockWatcher()
 end
 
 destroyBlockWatcher=mountBlockWatcher()
+
+-- Auto Block + Punish. Matcha can't call GetPlayingAnimationTracks, but the
+-- Animator's ActiveAnimations list reads fine from memory (std::list: head
+-- node + count; node {next, prev, shared_ptr track}). Measured on the Attack
+-- Dummy: the hit lands ~0.22s after an M1 animation starts (Combo only bumps
+-- AT the hit, too late), so we block the moment a nearby enemy's M1 track
+-- appears, hold through the hit, then release and M1 straight back.
+local function mountAutoBlock()
+    local page=window:Tab("Auto Block")
+    page:Paragraph({Name="Block enemy M1s, then punish",Content="Reads nearby enemies' animations from memory. When one starts an M1 at you, holds block until the hit has passed, then sends your M1 straight back. Whitelisted players are ignored. Unknown characters' M1s are learned automatically when they hit you."})
+    local enabled=page:Toggle({Name="Auto Block M1s",Default=false,Flag="auto_block_m1"})
+    local punish=page:Toggle({Name="Punish with M1",Default=true,Flag="auto_block_punish"})
+    local keyChoice=page:Dropdown({Name="Game block key",Options={"F","G","R","E","Q"},Default="F",Flag="auto_block_key"})
+    local range=page:Slider({Name="Range (studs)",Min=4,Max=30,Default=12,Increment=1,Flag="auto_block_range"})
+    local status=page:Paragraph({Name="Status",Content="Off"})
+    local lastStatusText
+    local function say(text)
+        if text~=lastStatusText then lastStatusText=text;pcall(function() status:Set(text) end) end
+    end
+    local stopped=false
+    local OFF=animOffsets
+    -- default kit M1 animations (ReplicatedStorage.Animations)
+    local m1Ids={
+        ["1461128166"]="Light1",["1461128859"]="Light2",["1461136273"]="Light3",["1461136875"]="Light4",
+        ["1461137417"]="LightFinish",["1461145506"]="Kickupo",["1461277837"]="AnkleBreak",
+        ["1461252313"]="StraightUp",["1461127258"]="HitDown",["1461157246"]="AirFinish",
+    }
+    local LEARN_FILE="aba-m1-learned.txt"
+    local learnCounts={}
+    pcall(function()
+        if type(readfile)~="function" then return end
+        local body=readfile(LEARN_FILE)
+        for id in tostring(body or ""):gmatch("(%d+)") do m1Ids[id]=m1Ids[id] or "learned" end
+    end)
+    local function saveLearned()
+        if type(writefile)~="function" then return end
+        local list={}
+        for id,name in pairs(m1Ids) do if name=="learned" then list[#list+1]=id end end
+        table.sort(list)
+        pcall(writefile,LEARN_FILE,table.concat(list,"\n").."\n")
+    end
+    local function ptr(v) return type(v)=="number" and v>65536 and v<0x7FFFFFFFFFFF end
+    local function rq(addr) local ok,v=pcall(memory_read,"uintptr_t",addr);if ok then return v end end
+    local function rf(addr) local ok,v=pcall(memory_read,"float",addr);if ok then return v end end
+    local function stringAt(addr)
+        if not ptr(addr) then return nil end
+        local len,cap=rq(addr+16),rq(addr+24)
+        if type(len)~="number" or type(cap)~="number" or len<1 or len>200 or cap<len then return nil end
+        local data=cap>=16 and rq(addr) or addr
+        if not ptr(data) then return nil end
+        local ok,s=pcall(memory_read,"string",data)
+        if ok and type(s)=="string" then return s:sub(1,len) end
+    end
+    -- track address -> {anim, id}; IDs are read once per track
+    local trackInfo={}
+    local function activeTracks(animatorAddr,out)
+        local base=animatorAddr+OFF.active
+        local head,size=rq(base),rq(base+8)
+        if not ptr(head) or type(size)~="number" or size<1 or size>16 then return 0 end
+        local node,n=rq(head),0
+        for _=1,size do
+            if not ptr(node) or node==head then break end
+            local track=rq(node+16)
+            if ptr(track) then
+                local anim=rq(track+OFF.anim)
+                local info=trackInfo[track]
+                if not info or info.anim~=anim then
+                    local id=ptr(anim) and stringAt(anim+OFF.animId)
+                    info={anim=anim,id=id and tostring(id):match("(%d+)%s*$") or nil}
+                    trackInfo[track]=info
+                end
+                if info.id then
+                    n=n+1
+                    local t,s=rf(track+OFF.time),rf(track+OFF.speed)
+                    out[n]={track=track,id=info.id,elapsed=(t or 0)/((s and s>.05) and s or 1)}
+                end
+            end
+            node=rq(node)
+        end
+        return n
+    end
+    local enemies,nextEnemyScan={},0
+    local function scanEnemies(now,myCharacter)
+        if now<nextEnemyScan then return end
+        nextEnemyScan=now+.25
+        local list={}
+        local live=world:FindFirstChild("Live")
+        local ok,models=pcall(function() return live and live:GetChildren() end)
+        if ok and type(models)=="table" then
+            for _,model in ipairs(models) do
+                pcall(function()
+                    if model==myCharacter then return end
+                    local owner=playerOwner(model)
+                    if owner and isPlayerWhitelisted(owner) then return end
+                    local hum=model:FindFirstChildOfClass("Humanoid")
+                    local animator=hum and hum:FindFirstChildOfClass("Animator")
+                    local root=model:FindFirstChild("HumanoidRootPart")
+                    if animator and root then
+                        list[#list+1]={model=model,root=root,animator=animator.Address,name=tostring(model.Name)}
+                    end
+                end)
+            end
+        end
+        enemies=list
+    end
+    local blockVk,holding,holdUntil=nil,false,0
+    local lastPunish,blockedFrom=0,nil
+    local handled={}          -- track address -> true once reacted to
+    local recentStarts={}     -- for learning: {id,at,name}
+    local lastHealth
+    local function releaseBlock()
+        if holding and blockVk then
+            local released=releaseOwnedInput(blockVk)
+            if released then macroHeldKeys[blockVk]=nil end
+        end
+        holding=false;macroBusy=false
+    end
+    enabled.Callback=function(on)
+        if not on then releaseBlock();say("Off") else say("Watching for M1s...") end
+    end
+    local function step(now)
+        if not enabled.Value then if holding then releaseBlock() end;return end
+        if not OFF or not OFF.active or type(memory_read)~="function" then say("Unavailable: no animation offsets / memory_read");return end
+        local me=players.LocalPlayer
+        local myCharacter=me and me.Character
+        local myRoot=myCharacter and myCharacter:FindFirstChild("HumanoidRootPart")
+        if not myRoot then releaseBlock();say("Waiting for your character...");return end
+        if not robloxFocused() or robloxTextFocused() then releaseBlock();return end
+        scanEnemies(now,myCharacter)
+        local myPos=myRoot.Position
+        local maxRange=tonumber(range.Value) or 12
+        local threat,threatName
+        local buffer={}
+        for _,enemy in ipairs(enemies) do
+            local okPos,distance=pcall(function() return (enemy.root.Position-myPos).Magnitude end)
+            if okPos and type(distance)=="number" and distance<=maxRange then
+                local okRead,n=pcall(activeTracks,enemy.animator,buffer)
+                if okRead and n>0 then
+                    for i=1,n do
+                        local tr=buffer[i]
+                        if tr.elapsed<.3 and not handled[tr.track] then
+                            if m1Ids[tr.id] then
+                                -- block through the hit (~0.22s after the start)
+                                handled[tr.track]=true
+                                local untilAt=now+math.max(0,.27-tr.elapsed)
+                                if untilAt>holdUntil then holdUntil=untilAt end
+                                threat,threatName=tr.id,enemy.name
+                            elseif tr.elapsed<.08 then
+                                handled[tr.track]=true
+                                recentStarts[#recentStarts+1]={id=tr.id,at=now-tr.elapsed,name=enemy.name}
+                            end
+                        end
+                    end
+                end
+                for i=#buffer,1,-1 do buffer[i]=nil end
+            end
+        end
+        if threat and not holding then
+            local name=keyChoice.Value
+            if type(name)=="table" then name=name[1] end
+            blockVk=string.byte(tostring(name or "F"):upper())
+            if suspendInputBuffer then pcall(suspendInputBuffer) end
+            claimInput(blockVk);macroBusy=true;macroHeldKeys[blockVk]=true
+            local ok,result=pcall(keypress,blockVk)
+            if ok and result~=false then
+                holding=true;blockedFrom=threatName
+                say("Blocking "..tostring(m1Ids[threat]).." from "..tostring(threatName))
+            else
+                macroBusy=false;macroHeldKeys[blockVk]=nil
+            end
+        end
+        if holding and now>=holdUntil then
+            releaseBlock()
+            if punish.Value and now-lastPunish>.35 then
+                lastPunish=now
+                pcall(mouse1click)
+                timingLog("Auto block: blocked an M1 from "..tostring(blockedFrom)..", punished")
+                say("Blocked "..tostring(blockedFrom).." · punished")
+            else
+                say("Blocked "..tostring(blockedFrom))
+            end
+        end
+        -- learning: a hit on us 0.12-0.4s after an unknown enemy animation
+        -- started marks that animation as an M1; 2 such hits adds it
+        local okH,hp=pcall(function() return myCharacter:FindFirstChildOfClass("Humanoid").Health end)
+        if okH and type(hp)=="number" then
+            if lastHealth and hp<lastHealth-.5 and not holding then
+                for _,start in ipairs(recentStarts) do
+                    local dt=now-start.at
+                    if dt>=.12 and dt<=.4 and not m1Ids[start.id] then
+                        learnCounts[start.id]=(learnCounts[start.id] or 0)+1
+                        if learnCounts[start.id]>=2 then
+                            m1Ids[start.id]="learned";saveLearned()
+                            timingLog("Auto block: learned M1 animation "..start.id.." from "..tostring(start.name))
+                        end
+                    end
+                end
+            end
+            lastHealth=hp
+        end
+        for i=#recentStarts,1,-1 do if now-recentStarts[i].at>.5 then table.remove(recentStarts,i) end end
+        if not holding and not threat then
+            if now-lastPunish>1.5 then say("Watching for M1s... ("..#enemies.." nearby models)") end
+        end
+    end
+    local nextCleanup=0
+    local spawnFn=task and task.spawn or spawn
+    spawnFn(function()
+        while alive and not stopped do
+            local now=tick and tick() or os.clock()
+            local ok,err=pcall(step,now)
+            if not ok then releaseBlock();say("Retrying: "..tostring(err)) end
+            if now>=nextCleanup then
+                nextCleanup=now+2
+                -- forget old tracks (addresses get reused)
+                handled={};trackInfo={}
+            end
+            task.wait(enabled.Value and .001 or .1)
+        end
+        releaseBlock()
+    end)
+    return function() stopped=true;releaseBlock() end
+end
+destroyAutoBlock=mountAutoBlock()
 
 macrosTab:Section("Aizen Macros")
 aizenToggle=macrosTab:Toggle({Name="Use Aizen Macro",Default=false,Callback=function(on)
