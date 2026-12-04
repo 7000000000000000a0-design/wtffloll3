@@ -547,7 +547,7 @@ pcall(function()
     if type(httpget)=="function" then colorWheelImage=httpget(wheelURL)else colorWheelImage=game:HttpGet(wheelURL)end
 end)
 local positionOffset,guiSizeOffset,visualEngineOffset,viewMatrixOffset,renderDimensionsOffset,partPrimitiveOffset,primitivePositionOffset
-local cameraFovOffset
+local cameraFovOffset,cameraTypeOffset
 -- Matcha's screen coordinates can be unreliable on rotated BillboardGui bars.
 -- The reference script reads the UDim2 X.Scale float instead; never write memory.
 if type(memory_read) == "function" then
@@ -587,6 +587,8 @@ if type(memory_read) == "function" then
     local camera=ok and data and data.Offsets and data.Offsets.Camera
     local fovOffset=type(camera)=="table" and tonumber(camera.FieldOfView)
     if fovOffset and fovOffset>0 and fovOffset<8192 and fovOffset%4==0 then cameraFovOffset=fovOffset end
+    local typeOffset=type(camera)=="table" and tonumber(camera.CameraType)
+    if typeOffset and typeOffset>0 and typeOffset<8192 and typeOffset%4==0 then cameraTypeOffset=typeOffset end
 end
 if _G.ABAStartupToken~=startupToken then return end
 local previousNova,previousDrawings=_G.Nova,_G.ABATimingOwnedDrawings
@@ -1157,6 +1159,29 @@ local function hudEnabled()
     end)
     return on
 end
+-- Camera type: LfyJumpRope sets it to Scriptable (6) in the same frame it
+-- starts the rope, and back to Custom (5) at the end. Read from memory
+-- (current every read; ScreenGui.Enabled turned out unreadable in Matcha).
+local cameraMemoryTrusted=nil -- nil until checked against the property
+local function cameraTypeNow()
+    local cam
+    pcall(function() cam=world.CurrentCamera end)
+    if not cam then return nil end
+    local okP,property=pcall(function() return cam.CameraType.Value end)
+    if not okP or type(property)~="number" then property=nil end
+    if cameraTypeOffset and type(memory_read)=="function" and cameraMemoryTrusted~=false then
+        local ok,value=pcall(function() return memory_read("int",cam.Address+cameraTypeOffset) end)
+        if ok and type(value)=="number" and value>=0 and value<=7 then
+            -- trust memory once it matches the (possibly slower) property
+            if property and cameraMemoryTrusted==nil then
+                cameraMemoryTrusted=(value==property)
+                timingLog("Jump rope: camera type from memory "..(cameraMemoryTrusted and "OK" or "does NOT match, using the property"))
+            end
+            if cameraMemoryTrusted or property==nil then return value end
+        end
+    end
+    return property
+end
 local function jumpRopeActive()
     local player=players.LocalPlayer
     local pg=player and player:FindFirstChild("PlayerGui")
@@ -1206,9 +1231,9 @@ local function ropeRootY()
     local ok,y=pcall(function() return root.Position.Y end)
     if ok and type(y)=="number" then return y end
 end
-local function runRopeSession(tDetect,clock,waitFn)
+local function runRopeSession(tplay,clock,waitFn)
     local P={speed=ROPE_S0,k=0,rise=.035,air=.28,wasAir=false}
-    local tplay=tDetect-.01+.108   -- HUD seen off ~10ms late on average; rope starts 0.1s + a frame later
+    local sawScriptable=false
     P.nextTrip=tplay+(ROPE_L-ROPE_START)/ROPE_S0+ROPE_TRIP/ROPE_S0
     local M=.02
     local function advance(now)
@@ -1236,7 +1261,11 @@ local function runRopeSession(tDetect,clock,waitFn)
         if rope.down and now-downAt>=.03 then releaseRopeKey() end
         if now-guiCheck>=.05 then
             guiCheck=now
-            if hudEnabled()==true then break end   -- game re-enables the HUD at the end
+            -- the game restores the camera (and HUD) at the end
+            local ct=cameraTypeNow()
+            if ct==6 then sawScriptable=true end
+            if (sawScriptable and ct~=nil and ct~=6) or hudEnabled()==true then break end
+            if ct==nil and hudEnabled()==nil and not jumpRopeActive() then break end
         end
         if now-started>7 then break end
         if cameraTimingSuspended then
@@ -1347,37 +1376,48 @@ local function startRopeWatcher()
     rope.watching=true
     spawnFn(function()
         local clock=tick or os.clock
-        local hudOffAt,lastScan=nil,0
+        local scriptableAt,hudOffAt,lastScan=nil,nil,0
         while ropeOn and alive do
             local now=clock()
+            local ct=cameraTypeNow()
+            if ct==6 then scriptableAt=scriptableAt or now else scriptableAt=nil end
             local hudOn=hudEnabled()
-            if hudOn==false then
-                hudOffAt=hudOffAt or now
-            else
-                hudOffAt=nil
-            end
-            -- confirm it's the jump rope (other moves hide the HUD too); the
-            -- screen may show up late, but the timing is anchored to hudOffAt
+            if hudOn==false then hudOffAt=hudOffAt or now else hudOffAt=nil end
+            -- the screen confirms it's the jump rope (other cutscenes also take
+            -- the camera / hide the HUD); it may show up late, the timing is
+            -- anchored to the camera or HUD change
+            local anchor=scriptableAt or hudOffAt
+            -- fast scan right after a camera/HUD change; otherwise a slow
+            -- background scan, so detection is never worse than before
+            local scanEvery=(anchor and now-anchor<3) and .05 or .25
             local confirmed=false
-            if hudOffAt and now-hudOffAt<3 and now-lastScan>=.05 then
+            if now-lastScan>=scanEvery then
                 lastScan=now
                 confirmed=jumpRopeActive()
             end
             if confirmed then
-                local t0=hudOffAt
+                local tplay,how
+                if scriptableAt then
+                    tplay,how=scriptableAt-.004,"camera"            -- same frame as the rope start
+                elseif hudOffAt then
+                    tplay,how=hudOffAt-.01+.108,"HUD"               -- 0.1s + a frame before the rope
+                else
+                    tplay,how=now-.03+.108,"screen"                 -- least precise
+                end
                 rope.active=true;rope.presses=0;rope.resyncs=0
-                timingLog(string.format("Jump rope: started (screen confirmed %.2fs after the HUD turned off)",now-t0))
-                local jumps=runRopeSession(t0,clock,waitFn)
+                timingLog(string.format("Jump rope: started (timed from the %s, confirmed %.2fs later)",how,now-(anchor or now)))
+                local jumps=runRopeSession(tplay,clock,waitFn)
                 rope.active=false
-                local took=clock()-t0
+                local took=clock()-tplay
                 timingLog(string.format("Jump rope: ended after %.1fs, about %d jumps, %d presses (%.1f/s), %d re-syncs",
                     took,jumps,rope.presses,took>0 and rope.presses/took or 0,rope.resyncs))
-                -- don't restart until the HUD is back on (minigame over)
+                -- don't restart on the same minigame while it closes
                 local deadline=clock()+3
-                while ropeOn and alive and hudEnabled()==false and clock()<deadline do waitFn(.1) end
-                hudOffAt=nil
+                while ropeOn and alive and clock()<deadline
+                    and (cameraTypeNow()==6 or hudEnabled()==false) do waitFn(.1) end
+                scriptableAt,hudOffAt=nil,nil
             end
-            waitFn(.02)
+            waitFn(.01)
         end
         releaseRopeKey()
         rope.watching=false
