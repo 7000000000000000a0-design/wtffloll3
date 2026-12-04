@@ -548,7 +548,6 @@ pcall(function()
 end)
 local positionOffset,guiSizeOffset,visualEngineOffset,viewMatrixOffset,renderDimensionsOffset,partPrimitiveOffset,primitivePositionOffset
 local cameraFovOffset,cameraTypeOffset
-local animOffsets -- Animator/AnimationTrack/Animation offsets (Auto Block)
 -- Matcha's screen coordinates can be unreliable on rotated BillboardGui bars.
 -- The reference script reads the UDim2 X.Scale float instead; never write memory.
 if type(memory_read) == "function" then
@@ -595,7 +594,8 @@ if type(memory_read) == "function" then
         local t=offsets.AnimationTrack
         local m=offsets.Misc and tonumber(offsets.Misc.AnimationId)
         if a and t and m and tonumber(t.Animation) and tonumber(t.TimePosition) and tonumber(t.Speed) then
-            animOffsets={active=a,anim=tonumber(t.Animation),time=tonumber(t.TimePosition),speed=tonumber(t.Speed),animId=m}
+            -- kept off the main scope: it is at Luau's 200-local limit
+            _G.ABAAnimOffsets={active=a,anim=tonumber(t.Animation),time=tonumber(t.TimePosition),speed=tonumber(t.Speed),animId=m}
         end
     end)
 end
@@ -791,7 +791,6 @@ local releaseMacroInputs
 local macroBusy=false
 local destroyInputBuffer,suspendInputBuffer,inputBufferToggleKey
 local destroyBlockWatcher,blockDetectionHeld,blockDetectionClaimsKey
-local destroyAutoBlock
 
 local function message(text)
     if text~=lastStatus then
@@ -808,7 +807,6 @@ function state.Destroy()
     if not alive then return end
     alive=false; enabled=false
     if destroyBlockWatcher then pcall(destroyBlockWatcher) end
-    if destroyAutoBlock then pcall(destroyAutoBlock) end
     if releaseMacroInputs then pcall(releaseMacroInputs) end
     if destroyInputBuffer then pcall(destroyInputBuffer) end
     if destroyPlayersTab then pcall(destroyPlayersTab) end
@@ -2429,6 +2427,8 @@ destroyBlockWatcher=mountBlockWatcher()
 -- Dummy: the hit lands ~0.22s after an M1 animation starts (Combo only bumps
 -- AT the hit, too late), so we block the moment a nearby enemy's M1 track
 -- appears, hold through the hit, then release and M1 straight back.
+-- (inside do..end: the main scope is at Luau's 200-local limit)
+do
 local function mountAutoBlock()
     local page=window:Tab("Auto Block")
     page:Paragraph({Name="Block enemy M1s, then punish",Content="Reads nearby enemies' animations from memory. When one starts an M1 at you, holds block until the hit has passed, then sends your M1 straight back. Whitelisted players are ignored. Unknown characters' M1s are learned automatically when they hit you."})
@@ -2442,7 +2442,7 @@ local function mountAutoBlock()
         if text~=lastStatusText then lastStatusText=text;pcall(function() status:Set(text) end) end
     end
     local stopped=false
-    local OFF=animOffsets
+    local OFF=_G.ABAAnimOffsets
     -- default kit M1 animations (ReplicatedStorage.Animations)
     local m1Ids={
         ["1461128166"]="Light1",["1461128859"]="Light2",["1461136273"]="Light3",["1461136875"]="Light4",
@@ -2645,7 +2645,13 @@ local function mountAutoBlock()
     end)
     return function() stopped=true;releaseBlock() end
 end
-destroyAutoBlock=mountAutoBlock()
+local stopAutoBlock=mountAutoBlock()
+local stopBlockWatcher=destroyBlockWatcher
+destroyBlockWatcher=function()
+    if stopAutoBlock then pcall(stopAutoBlock) end
+    if stopBlockWatcher then return stopBlockWatcher() end
+end
+end
 
 macrosTab:Section("Aizen Macros")
 aizenToggle=macrosTab:Toggle({Name="Use Aizen Macro",Default=false,Callback=function(on)
