@@ -1139,7 +1139,7 @@ local cameraTimingSuspended=false
 -- It's detected by its "JUMP OVER THE ROPE!" label; the game also hides the
 -- HUD meanwhile, so the PlayerGui is only scanned while the HUD is hidden.
 local ropeOn=false
-local rope={active=false,down=false,checkAt=0,startedAt=0,presses=0}
+local rope={active=false,down=false,watching=false,presses=0,resyncs=0}
 releaseRopeKey=function()
     if rope.down and type(keyrelease)=="function" then pcall(keyrelease,0x20) end
     rope.down=false
@@ -1168,12 +1168,19 @@ local function jumpRopeActive()
     end
     return false
 end
--- Press Space once per hop, right as Luffy lands. Every press is sent to
--- the server, and pressing ~30 times a second got the player kicked by
--- ABA's spam protection ("Too many requests", error 267); presses during a
--- hop are ignored anyway. During the minigame the game anchors Luffy and
--- moves his root up and down from a fixed base height, so his height (read
--- fresh from memory) says exactly when he's back on the ground.
+-- Jump only when the rope needs it. Rope animation ("TheRope", read from
+-- the game with KeyframeSequenceProvider): length 0.3833s, "Trip" keyframe
+-- at 0.1s. LfyJumpRope starts it 0.1s after the minigame screen appears, at
+-- position 0.2, speed 0.4, +0.2 per successful jump (max 2), and only checks
+-- Trips after the first loop. So every Trip moment can be predicted. Each
+-- press is sent to the server (spamming ~30/s got the player kicked), so:
+--   * slow rope: one press per Trip, timed so the Trip falls mid-hop
+--   * fast rope (Trips closer than a hop): one press per landing
+-- A success raises the hop height by 0.5 at the exact Trip moment; spotting
+-- that re-syncs the schedule (removes the start-detection error).
+-- Simulated against the game's rules: median 16 jumps in 5s (perfect play
+-- 16), at most ~2.8 presses/s. Hard cap: never more than 4 presses in 1s.
+local ROPE_L,ROPE_TRIP,ROPE_START,ROPE_S0,ROPE_DS,ROPE_SMAX=.3833,.1,.2,.4,.2,2
 local function ropeRootY()
     local player=players.LocalPlayer
     local character=player and player.Character
@@ -1185,78 +1192,174 @@ local function ropeRootY()
             if type(primitive)~="number" or primitive<4096 then return nil end
             return memory_read("float",primitive+primitivePositionOffset+4)
         end)
-        if ok and type(y)=="number" and y==y and math.abs(y)<1e6 then return y,"memory" end
+        if ok and type(y)=="number" and y==y and math.abs(y)<1e6 then return y end
     end
     local ok,y=pcall(function() return root.Position.Y end)
-    if ok and type(y)=="number" then return y,"property" end
+    if ok and type(y)=="number" then return y end
 end
-local function startRopeTapper()
-    if rope.tapping then return end
+local function runRopeSession(tDetect,clock,waitFn)
+    local P={speed=ROPE_S0,k=0,rise=.035,air=.28,wasAir=false}
+    local tplay=tDetect-.03+.108
+    P.nextTrip=tplay+(ROPE_L-ROPE_START)/ROPE_S0+ROPE_TRIP/ROPE_S0
+    local M=.02
+    local function advance(now)
+        while P.nextTrip<now-.05 do
+            P.k=P.k+1;P.speed=math.min(P.speed+ROPE_DS,ROPE_SMAX)
+            P.nextTrip=P.nextTrip+ROPE_L/P.speed
+        end
+    end
+    local function trips(t0)
+        local out,t,s={},P.nextTrip,P.speed
+        while #out<8 do
+            if t>=t0 then out[#out+1]=t end
+            s=math.min(s+ROPE_DS,ROPE_SMAX);t=t+ROPE_L/s
+        end
+        return out
+    end
+    local function cooldown(k)
+        if k<4 then return .03/math.min(ROPE_S0+ROPE_DS*k,ROPE_SMAX) end
+        return 0
+    end
+    local baseY,downAt,recent=nil,0,{}
+    local started,guiCheck=clock(),clock()
+    while ropeOn and alive do
+        local now=clock()
+        if rope.down and now-downAt>=.03 then releaseRopeKey() end
+        if now-guiCheck>=.1 then
+            guiCheck=now
+            if not jumpRopeActive() then break end
+        end
+        if now-started>7 then break end
+        if cameraTimingSuspended then
+            releaseRopeKey()
+        else
+            local y=ropeRootY()
+            local height
+            if y then
+                if not baseY or y<baseY then baseY=y end
+                height=y-baseY
+            end
+            local airborne=height~=nil and height>=.1
+            -- learn our real lift-off delay and airborne time
+            if airborne and not P.wasAir then
+                P.liftAt=now;P.prevImplied=nil;P.lastH=nil
+                if P.pressedAt then
+                    local r=now-P.pressedAt
+                    if r>0 and r<.2 then P.rise=P.rise*.5+r*.5 end
+                end
+            elseif not airborne and P.wasAir and P.liftAt then
+                local a=now-P.liftAt
+                if a>.15 and a<.4 then P.air=P.air*.5+a*.5 end
+                P.pressedAt=nil
+            end
+            P.wasAir=airborne
+            -- a success: hop height jumps by 0.5 mid-hop -> that was a Trip
+            if airborne and P.liftAt and height~=P.lastH then
+                P.lastH=height
+                local sn=math.sin(math.min(math.max((now-P.liftAt)/.3,0),1)*math.pi)
+                if sn>=.25 then
+                    local implied=height/sn
+                    if P.prevImplied and implied-P.prevImplied>.3 then
+                        if math.abs(P.nextTrip-now)<.15 then
+                            P.k=P.k+1;P.speed=math.min(ROPE_S0+ROPE_DS*P.k,ROPE_SMAX)
+                        end
+                        P.nextTrip=now-.008+ROPE_L/P.speed
+                        rope.resyncs=rope.resyncs+1
+                    end
+                    P.prevImplied=implied
+                else
+                    P.prevImplied=nil
+                end
+            end
+            advance(now)
+            local press=false
+            local waitingLift=P.pressedAt and now-P.pressedAt<P.rise+.06
+            if baseY and not airborne and not waitingLift then
+                local ts=trips(now+P.rise)
+                local T=ts[1]
+                if ROPE_L/P.speed<.36 and P.k>=3 then
+                    press=true          -- fast rope: hop again as soon as we land
+                else
+                    local lo,hi=T+M-P.air-P.rise,T-M-P.rise
+                    if now>hi then
+                        press=now<=T-P.rise
+                    elseif now>=lo then
+                        -- best press: Trip centred in the hop, next hop in time
+                        local bestP,best=nil,-math.huge
+                        local p=now
+                        while p<=hi+1e-9 do
+                            local up,down=p+P.rise,p+P.rise+P.air
+                            local cover,inside=math.huge,0
+                            for _,t in ipairs(ts) do
+                                if t>=up and t<=down then
+                                    inside=inside+1
+                                    cover=math.min(cover,t-up,down-t)
+                                end
+                            end
+                            local nextUp=down+cooldown(P.k+inside)+P.rise
+                            local score
+                            for _,t in ipairs(ts) do
+                                if t>down-1e-9 and t<nextUp+M then score=-1;break end
+                            end
+                            if not score then
+                                local nx
+                                for _,t in ipairs(ts) do if t>=nextUp then nx=t;break end end
+                                score=math.min(cover,nx and nx-nextUp or 1)
+                            end
+                            if score>best then best,bestP=score,p end
+                            p=p+.004
+                        end
+                        press=bestP~=nil and bestP-now<.002
+                    end
+                end
+            end
+            if press and not rope.down then
+                while recent[1] and now-recent[1]>1 do table.remove(recent,1) end
+                if #recent<4 and pcall(keypress,0x20) then
+                    recent[#recent+1]=now
+                    rope.down=true;downAt=now;P.pressedAt=now
+                    rope.presses=rope.presses+1
+                end
+            end
+        end
+        waitFn()
+    end
+    releaseRopeKey()
+    return P.k
+end
+local function startRopeWatcher()
+    if rope.watching then return end
     if type(keypress)~="function" or type(keyrelease)~="function" then
         timingLog("Jump rope: no keypress API");return
     end
     local spawnFn=task and task.spawn or spawn
     local waitFn=task and task.wait or wait
     if type(spawnFn)~="function" or type(waitFn)~="function" then return end
-    rope.tapping=true;rope.hops=0
+    rope.watching=true
     spawnFn(function()
         local clock=tick or os.clock
-        local baseY,lastPressAt,downAt=nil,-math.huge,0
-        local hopSincePress,retries,wasAirborne,source=true,0,false,nil
-        while rope.active and ropeOn and alive do
-            if cameraTimingSuspended then
-                releaseRopeKey();waitFn()
-            else
-                local now=clock()
-                if rope.down and now-downAt>=.03 then releaseRopeKey() end
-                local y,how=ropeRootY()
-                source=how or source
-                if y and (not baseY or y<baseY) then baseY=y end
-                local airborne=y~=nil and baseY~=nil and y-baseY>.05
-                if airborne and not wasAirborne then
-                    rope.hops=rope.hops+1;hopSincePress=true;retries=0
-                end
-                wasAirborne=airborne
-                local since=now-lastPressAt
-                local shouldPress
-                if y==nil then
-                    shouldPress=since>=.33              -- can't see height: steady rhythm
-                elseif not airborne and not rope.down then
-                    -- normal: one press per landing, at most ~3.5 a second;
-                    -- a press that didn't start a hop (post-landing cooldown)
-                    -- gets one retry; worst case stays under ~4.5 presses/s
-                    shouldPress=since>=.28 or (not hopSincePress and retries<1 and since>=.15)
-                end
-                if shouldPress and not rope.down then
-                    if not hopSincePress then retries=retries+1 end
-                    if pcall(keypress,0x20) then
-                        rope.down=true;downAt=now;lastPressAt=now
-                        rope.presses=rope.presses+1;hopSincePress=false
-                    end
-                end
-                waitFn()
+        while ropeOn and alive do
+            if jumpRopeActive() then
+                local t0=clock()
+                rope.active=true;rope.presses=0;rope.resyncs=0
+                timingLog("Jump rope: started")
+                local jumps=runRopeSession(t0,clock,waitFn)
+                rope.active=false
+                local took=clock()-t0
+                timingLog(string.format("Jump rope: ended after %.1fs, about %d jumps, %d presses (%.1f/s), %d re-syncs",
+                    took,jumps,rope.presses,took>0 and rope.presses/took or 0,rope.resyncs))
+                -- don't restart on the same screen while it closes
+                local deadline=clock()+3
+                while ropeOn and alive and jumpRopeActive() and clock()<deadline do waitFn(.1) end
             end
+            waitFn(.02)
         end
         releaseRopeKey()
-        rope.tapping=false
-        timingLog("Jump rope: "..tostring(rope.hops).." hops seen, height via "..tostring(source))
+        rope.watching=false
     end)
 end
 local function updateJumpRope(now)
-    -- check for the minigame every 0.1s while idle, 0.25s while running
-    if now>=rope.checkAt then
-        local active=jumpRopeActive()
-        rope.checkAt=now+(active and .25 or .1)
-        if active and not rope.active then
-            rope.active=true;rope.startedAt=now;rope.presses=0
-            timingLog("Jump rope: started")
-            startRopeTapper()
-        elseif not active and rope.active then
-            rope.active=false;releaseRopeKey()
-            local took=now-rope.startedAt
-            timingLog(string.format("Jump rope: ended after %.1fs, %d presses (%.0f/s)",took,rope.presses,took>0 and rope.presses/took or 0))
-        end
-    end
+    if not rope.watching then startRopeWatcher() end
 end
 local function suspendCameraTimings()
     if releaseRopeKey then releaseRopeKey() end
