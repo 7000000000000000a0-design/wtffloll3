@@ -595,7 +595,7 @@ if type(memory_read) == "function" then
         local m=offsets.Misc and tonumber(offsets.Misc.AnimationId)
         if a and t and m and tonumber(t.Animation) and tonumber(t.TimePosition) and tonumber(t.Speed) then
             -- kept off the main scope: it is at Luau's 200-local limit
-            _G.ABAAnimOffsets={active=a,anim=tonumber(t.Animation),time=tonumber(t.TimePosition),speed=tonumber(t.Speed),animId=m}
+            _G.ABAAnimOffsets={active=a,anim=tonumber(t.Animation),time=tonumber(t.TimePosition),speed=tonumber(t.Speed),animId=m,looped=tonumber(t.Looped)}
         end
     end)
 end
@@ -2450,11 +2450,19 @@ local function mountAutoBlock()
         ["1461252313"]="StraightUp",["1461127258"]="HitDown",["1461157246"]="AirFinish",
     }
     local LEARN_FILE="aba-m1-learned.txt"
+    -- Roblox default character animations (idle/walk/run/jump/fall/climb/
+    -- sit/tool): never M1s. An earlier build learned run+fall by mistake.
+    local NOT_M1={}
+    for _,id in ipairs({"180435571","180435792","180426354","125750702","180436148","180436334",
+        "178130996","182393478","507766666","507766951","507777826","507767714","507765000",
+        "507765644","507767968","913376220","913402848","913384386","913389285","913392236"}) do NOT_M1[id]=true end
     local learnCounts={}
     pcall(function()
         if type(readfile)~="function" then return end
         local body=readfile(LEARN_FILE)
-        for id in tostring(body or ""):gmatch("(%d+)") do m1Ids[id]=m1Ids[id] or "learned" end
+        for id in tostring(body or ""):gmatch("(%d+)") do
+            if not NOT_M1[id] then m1Ids[id]=m1Ids[id] or "learned" end
+        end
     end)
     local function saveLearned()
         if type(writefile)~="function" then return end
@@ -2496,7 +2504,12 @@ local function mountAutoBlock()
                 if info.id then
                     n=n+1
                     local t,s=rf(track+OFF.time),rf(track+OFF.speed)
-                    out[n]={track=track,id=info.id,elapsed=(t or 0)/((s and s>.05) and s or 1)}
+                    local looped=false
+                    if OFF.looped then
+                        local okL,b=pcall(memory_read,"byte",track+OFF.looped)
+                        looped=okL and b==1
+                    end
+                    out[n]={track=track,id=info.id,looped=looped,elapsed=(t or 0)/((s and s>.05) and s or 1)}
                 end
             end
             node=rq(node)
@@ -2528,6 +2541,8 @@ local function mountAutoBlock()
         enemies=list
     end
     local blockVk,holding,holdUntil=nil,false,0
+    local lastM1Start=0       -- latest start of an M1 aimed at us
+    local blockStats          -- per block: for the log
     local lastPunish,blockedFrom=0,nil
     local handled={}          -- track address -> true once reacted to
     local recentStarts={}     -- for learning: {id,at,name}
@@ -2562,13 +2577,22 @@ local function mountAutoBlock()
                 if okRead and n>0 then
                     for i=1,n do
                         local tr=buffer[i]
-                        if tr.elapsed<.3 and not handled[tr.track] then
+                        if tr.elapsed<.3 and not handled[tr.track] and not tr.looped and not NOT_M1[tr.id] then
                             if m1Ids[tr.id] then
                                 -- block through the hit (~0.22s after the start)
                                 handled[tr.track]=true
-                                local untilAt=now+math.max(0,.27-tr.elapsed)
+                                -- hit lands ~0.22s after the start; their next
+                                -- M1 starts ~0.43s after it. Keep blocking until
+                                -- that window passes with no new swing, so the
+                                -- punish doesn't walk into the rest of a string
+                                -- (after the finisher no follow-up comes).
+                                local started=now-tr.elapsed
+                                if started>lastM1Start then lastM1Start=started end
+                                local untilAt=started+(m1Ids[tr.id]=="LightFinish" and .3 or .5)
                                 if untilAt>holdUntil then holdUntil=untilAt end
                                 threat,threatName=tr.id,enemy.name
+                                if blockStats then blockStats.swings=blockStats.swings+1
+                                else blockStats={seenAt=tr.elapsed,swings=1,confirmed=false,hits=0,pressAt=now} end
                             elseif tr.elapsed<.08 then
                                 handled[tr.track]=true
                                 recentStarts[#recentStarts+1]={id=tr.id,at=now-tr.elapsed,name=enemy.name}
@@ -2593,27 +2617,39 @@ local function mountAutoBlock()
                 macroBusy=false;macroHeldKeys[blockVk]=nil
             end
         end
+        if holding and blockStats and not blockStats.confirmed then
+            -- did the game actually put us in block?
+            local okB,b=pcall(function() return myCharacter.Blocking.Value end)
+            if okB and b==true then blockStats.confirmed=true end
+        end
         if holding and now>=holdUntil then
             releaseBlock()
+            local st=blockStats or {seenAt=0,swings=0,hits=0,confirmed=false}
+            blockStats=nil
+            local note=string.format("%d swing(s), first seen %.2fs in, block %s, %d hit(s) got through",
+                st.swings,st.seenAt,st.confirmed and "registered" or "NOT registered by the game",st.hits)
             if punish.Value and now-lastPunish>.35 then
                 lastPunish=now
                 pcall(mouse1click)
-                timingLog("Auto block: blocked an M1 from "..tostring(blockedFrom)..", punished")
+                timingLog("Auto block: "..tostring(blockedFrom)..": "..note..", punished")
                 say("Blocked "..tostring(blockedFrom).." · punished")
             else
+                timingLog("Auto block: "..tostring(blockedFrom)..": "..note)
                 say("Blocked "..tostring(blockedFrom))
             end
         end
         -- learning: a hit on us 0.12-0.4s after an unknown enemy animation
-        -- started marks that animation as an M1; 2 such hits adds it
+        -- started marks that animation as an M1; 3 such hits adds it
+        -- (looped animations like walking/running are never counted)
         local okH,hp=pcall(function() return myCharacter:FindFirstChildOfClass("Humanoid").Health end)
         if okH and type(hp)=="number" then
+            if lastHealth and hp<lastHealth-.5 and holding and blockStats then blockStats.hits=blockStats.hits+1 end
             if lastHealth and hp<lastHealth-.5 and not holding then
                 for _,start in ipairs(recentStarts) do
                     local dt=now-start.at
-                    if dt>=.12 and dt<=.4 and not m1Ids[start.id] then
+                    if dt>=.12 and dt<=.4 and not m1Ids[start.id] and not NOT_M1[start.id] then
                         learnCounts[start.id]=(learnCounts[start.id] or 0)+1
-                        if learnCounts[start.id]>=2 then
+                        if learnCounts[start.id]>=3 then
                             m1Ids[start.id]="learned";saveLearned()
                             timingLog("Auto block: learned M1 animation "..start.id.." from "..tostring(start.name))
                         end
