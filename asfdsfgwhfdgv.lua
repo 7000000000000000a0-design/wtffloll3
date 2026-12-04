@@ -1168,9 +1168,28 @@ local function jumpRopeActive()
     end
     return false
 end
--- The shared timing loop only ran ~6-7 times a second in Matcha (the log
--- showed 10 presses in 3.1s), far too slow for 0.3s hops. Tap from a
--- dedicated loop instead: press, one tick, release, one tick.
+-- Press Space once per hop, right as Luffy lands. Every press is sent to
+-- the server, and pressing ~30 times a second got the player kicked by
+-- ABA's spam protection ("Too many requests", error 267); presses during a
+-- hop are ignored anyway. During the minigame the game anchors Luffy and
+-- moves his root up and down from a fixed base height, so his height (read
+-- fresh from memory) says exactly when he's back on the ground.
+local function ropeRootY()
+    local player=players.LocalPlayer
+    local character=player and player.Character
+    local root=character and character:FindFirstChild("HumanoidRootPart")
+    if not root then return nil end
+    if partPrimitiveOffset and primitivePositionOffset and type(memory_read)=="function" then
+        local ok,y=pcall(function()
+            local primitive=memory_read("uintptr_t",root.Address+partPrimitiveOffset)
+            if type(primitive)~="number" or primitive<4096 then return nil end
+            return memory_read("float",primitive+primitivePositionOffset+4)
+        end)
+        if ok and type(y)=="number" and y==y and math.abs(y)<1e6 then return y,"memory" end
+    end
+    local ok,y=pcall(function() return root.Position.Y end)
+    if ok and type(y)=="number" then return y,"property" end
+end
 local function startRopeTapper()
     if rope.tapping then return end
     if type(keypress)~="function" or type(keyrelease)~="function" then
@@ -1179,21 +1198,48 @@ local function startRopeTapper()
     local spawnFn=task and task.spawn or spawn
     local waitFn=task and task.wait or wait
     if type(spawnFn)~="function" or type(waitFn)~="function" then return end
-    rope.tapping=true
+    rope.tapping=true;rope.hops=0
     spawnFn(function()
+        local clock=tick or os.clock
+        local baseY,lastPressAt,downAt=nil,-math.huge,0
+        local hopSincePress,retries,wasAirborne,source=true,0,false,nil
         while rope.active and ropeOn and alive do
             if cameraTimingSuspended then
-                -- menu open / Roblox unfocused / chat: never hold Space
                 releaseRopeKey();waitFn()
             else
-                if pcall(keypress,0x20) then rope.down=true;rope.presses=rope.presses+1 end
-                waitFn()
-                releaseRopeKey()
+                local now=clock()
+                if rope.down and now-downAt>=.03 then releaseRopeKey() end
+                local y,how=ropeRootY()
+                source=how or source
+                if y and (not baseY or y<baseY) then baseY=y end
+                local airborne=y~=nil and baseY~=nil and y-baseY>.05
+                if airborne and not wasAirborne then
+                    rope.hops=rope.hops+1;hopSincePress=true;retries=0
+                end
+                wasAirborne=airborne
+                local since=now-lastPressAt
+                local shouldPress
+                if y==nil then
+                    shouldPress=since>=.33              -- can't see height: steady rhythm
+                elseif not airborne and not rope.down then
+                    -- normal: one press per landing, at most ~3.5 a second;
+                    -- a press that didn't start a hop (post-landing cooldown)
+                    -- gets one retry; worst case stays under ~4.5 presses/s
+                    shouldPress=since>=.28 or (not hopSincePress and retries<1 and since>=.15)
+                end
+                if shouldPress and not rope.down then
+                    if not hopSincePress then retries=retries+1 end
+                    if pcall(keypress,0x20) then
+                        rope.down=true;downAt=now;lastPressAt=now
+                        rope.presses=rope.presses+1;hopSincePress=false
+                    end
+                end
                 waitFn()
             end
         end
         releaseRopeKey()
         rope.tapping=false
+        timingLog("Jump rope: "..tostring(rope.hops).." hops seen, height via "..tostring(source))
     end)
 end
 local function updateJumpRope(now)
