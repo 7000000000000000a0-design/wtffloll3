@@ -4425,8 +4425,22 @@ local function mountPlayerESP()
                     if t.precise and t.durationKey and t.shownEnd and math.abs(t.shownEnd-now)<.4 then
                         local length=t.precise*20
                         local old=learnedDurations[t.durationKey]
-                        if old and math.abs(length-old)/old<.04 then length=old*.5+length*.5 end
-                        if length>=1 and length<=300 then
+                        -- a very different length must show up in two
+                        -- cooldowns in a row before it replaces the saved one
+                        local pendingDurations=_G.ABAPendingDurations or {}
+                        _G.ABAPendingDurations=pendingDurations
+                        local accept=true
+                        if old and math.abs(length-old)/old<.04 then
+                            length=old*.5+length*.5;pendingDurations[t.durationKey]=nil
+                        elseif old and math.abs(length-old)/old>.15 then
+                            local pending=pendingDurations[t.durationKey]
+                            if pending and math.abs(length-pending)/pending<.08 then
+                                length=(length+pending)/2;pendingDurations[t.durationKey]=nil
+                            else
+                                pendingDurations[t.durationKey]=length;accept=false
+                            end
+                        end
+                        if accept and length>=1 and length<=300 then
                             learnedDurations[t.durationKey]=length;durationsDirty=true
                         end
                     end
@@ -4476,7 +4490,10 @@ local function mountPlayerESP()
             for i=2,#pts do gaps[#gaps+1]=(pts[i].at-pts[i-1].at)/(pts[i].v-pts[i-1].v) end
             local sorted={}
             for i,g in ipairs(gaps) do sorted[i]=g end
-            local typical=learnedStep or median(sorted)
+            -- judge pauses against the steps actually seen; a wrong saved
+            -- length made every normal step look like a pause (log: Bisecting
+            -- Slash saved as 9.08 s, real 17.4 s, 8 s off all cooldown)
+            local typical=#gaps>=3 and median(sorted) or learnedStep or median(sorted)
             local cut=1
             for i=2,#pts do
                 if gaps[i-1]>typical*1.8 then cut=i end
@@ -4502,6 +4519,7 @@ local function mountPlayerESP()
             local measured=median(slopes)
             if measured and measured>0 then
                 if not learnedStep then step=measured
+                elseif #pts>=3 and math.abs(measured-learnedStep)/learnedStep>.3 then step=measured
                 elseif #pts>=6 and math.abs(measured-learnedStep)/learnedStep>.12 then step=measured end
                 if #pts>=8 then t.precise=measured end
             end
