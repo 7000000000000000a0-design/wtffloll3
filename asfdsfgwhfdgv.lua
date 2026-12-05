@@ -1291,7 +1291,13 @@ local function runRopeSession(tplay,clock,waitFn)
     end
     local baseY,downAt,recent=nil,0,{}
     local started,guiCheck=clock(),clock()
-    while ropeOn and alive do
+    -- One step of the rope logic. It runs from the loop below and also from
+    -- the quick check the Mode ESP already calls between its draws
+    -- (_G.ABATimingTick), so ESP work can't hold the rope up. (The ESP
+    -- itself is unchanged.)
+    local finished=false
+    local function step()
+        if finished or not ropeOn or not alive then return end
         local now=clock()
         if rope.down and now-downAt>=.02 then releaseRopeKey() end
         if now-guiCheck>=.05 then
@@ -1299,10 +1305,10 @@ local function runRopeSession(tplay,clock,waitFn)
             -- the game restores the camera (and HUD) at the end
             local ct=cameraTypeNow()
             if ct==6 then sawScriptable=true end
-            if (sawScriptable and ct~=nil and ct~=6) or hudEnabled()==true then break end
-            if ct==nil and hudEnabled()==nil and not jumpRopeActive() then break end
+            if (sawScriptable and ct~=nil and ct~=6) or hudEnabled()==true then finished=true;return end
+            if ct==nil and hudEnabled()==nil and not jumpRopeActive() then finished=true;return end
         end
-        if now-started>7 then break end
+        if now-started>7 then finished=true;return end
         if cameraTimingSuspended then
             releaseRopeKey()
         else
@@ -1427,8 +1433,13 @@ local function runRopeSession(tplay,clock,waitFn)
                 end
             end
         end
+    end
+    rope.step=step
+    while ropeOn and alive and not finished do
+        pcall(step)
         waitFn()
     end
+    rope.step=nil
     releaseRopeKey()
     rope.trace=table.concat(trace," | ")
     return P.k
@@ -1448,7 +1459,11 @@ local function startRopeWatcher()
         while ropeOn and alive do
             local now=clock()
             local ct=cameraTypeNow()
-            if ct==6 then scriptableAt=scriptableAt or now else scriptableAt=nil end
+            if ct==6 then
+                -- the quick check between ESP draws may have seen it first
+                local early=rope.earlySeen
+                scriptableAt=scriptableAt or ((early and early<=now and now-early<.5) and early or now)
+            else scriptableAt=nil end
             local hudOn=hudEnabled()
             if hudOn==false then hudOffAt=hudOffAt or now else hudOffAt=nil end
             -- the screen confirms it's the jump rope (other cutscenes also take
@@ -1836,8 +1851,21 @@ end
 -- touches bars update() is already tracking (one memory read each).
 -- (Stored in _G: the main scope is at Luau's 200-local limit.)
 _G.ABATimingTick=function()
-    if not enabled or not alive then return end
+    if not alive then return end
     local now=tick and tick() or os.clock()
+    -- Luffy jump rope: run a rope step here too (at most every 4 ms), and
+    -- watch for the rope's camera switch (every 10 ms) so its start time
+    -- isn't noticed late while the Mode ESP is busy.
+    if rope.step and now-(rope.stepAt or 0)>=.004 then
+        rope.stepAt=now
+        pcall(rope.step)
+    elseif ropeOn and not rope.active and now-(rope.earlyCheckAt or 0)>=.01 then
+        rope.earlyCheckAt=now
+        local ok,ct=pcall(cameraTypeNow)
+        if ok and ct==6 then rope.earlySeen=rope.earlySeen or now
+        elseif ok then rope.earlySeen=nil end
+    end
+    if not enabled then return end
     if now-(_G.ABANanamiTickAt or 0)<.002 then return end
     _G.ABANanamiTickAt=now
     for _,prompt in pairs(prompts) do
