@@ -1253,7 +1253,7 @@ local function ropeRootY()
     if ok and type(y)=="number" then return y end
 end
 local function runRopeSession(tplay,clock,waitFn)
-    local P={speed=ROPE_S0,k=0,rise=.035,air=.28,wasAir=false,lead=.02,earlySent=false,earlyIgnored=false,
+    local P={speed=ROPE_S0,k=0,rise=.035,air=.28,wasAir=false,lead=0,earlySent=false,earlyIgnored=false,
         hops={},fails=0}
     rope.early,rope.earlyMissed=0,0
     -- per-run trace for aba-timings-log.txt (times are seconds after the rope started)
@@ -1401,6 +1401,10 @@ local function runRopeSession(tplay,clock,waitFn)
     local function step()
         if finished or not ropeOn or not alive then return end
         local now=clock()
+        if P.lastStepAt and now-P.lastStepAt>(P.maxStepGap or 0) then
+            P.maxStepGap=now-P.lastStepAt;P.maxStepGapAt=now-tplay
+        end
+        P.lastStepAt=now
         if rope.down and now-downAt>=.02 then releaseRopeKey() end
         if now-guiCheck>=.05 then
             guiCheck=now
@@ -1426,8 +1430,11 @@ local function runRopeSession(tplay,clock,waitFn)
                 -- early press feedback: ignored (too soon, we landed first)
                 -- -> press a bit later next time; accepted -> a bit earlier
                 if P.earlySent then
-                    if P.earlyIgnored then P.lead=math.max(0,P.lead-.006);rope.earlyMissed=rope.earlyMissed+1
-                    else P.lead=math.min(.06,P.lead+.002) end
+                    -- an ignored early press needs a backup press, and with the
+                    -- Mode ESP on that backup can come late (seen: 72 ms), so
+                    -- aim at the landing itself: creep at most 8 ms earlier
+                    if P.earlyIgnored then P.lead=math.max(-.004,P.lead-.006);rope.earlyMissed=rope.earlyMissed+1
+                    else P.lead=math.min(.008,P.lead+.001) end
                 end
                 P.earlySent,P.earlyIgnored=false,false
                 P.liftAt=now;P.prevImplied=nil;P.lastH=nil
@@ -1542,6 +1549,9 @@ local function runRopeSession(tplay,clock,waitFn)
     end
     rope.step=nil
     releaseRopeKey()
+    if P.maxStepGap then
+        note(string.format("longest pause between rope checks %.0f ms (at %.2f s)",P.maxStepGap*1000,P.maxStepGapAt or 0))
+    end
     rope.trace=table.concat(trace," | ")
     return P.k
 end
