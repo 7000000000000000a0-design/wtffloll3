@@ -1866,6 +1866,9 @@ end
 _G.ABATimingTick=function()
     if not alive then return end
     local now=tick and tick() or os.clock()
+    -- camera timings (Black Flash / Toji / Yuji / GT Goku), Kokushibo and
+    -- Nanami's bar search, when the main timing loop is being held up
+    if _G.ABAOtherTimingsTick then pcall(_G.ABAOtherTimingsTick) end
     -- Luffy jump rope: run a rope step here too (at most every 4 ms), and
     -- watch for the rope's camera switch (every 10 ms) so its start time
     -- isn't noticed late while the Mode ESP is busy.
@@ -2693,6 +2696,7 @@ macrosTab:Keybind({Name="Uptilt",Default="X",Flag="yusuke_uptilt_key",Mode="Pres
     Callback=function() runUptiltMacro("Yusuke", function() return yusukeOn end) end})
 
 connection=connectFrame("Heartbeat",function()
+    _G.ABAMainTimingAt=tick and tick() or os.clock()
     pcall(updateMacroNotice)
     if not macroBusy and releaseMacroInputs then pcall(releaseMacroInputs) end
     if not alive then return end
@@ -2709,6 +2713,27 @@ connection=connectFrame("Heartbeat",function()
         lastError=tostring(otherError);print("[ABA Timings] "..lastError)
     end
 end)
+-- The same timing checks, run from the quick check the Mode ESP already
+-- calls between players (_G.ABATimingTick). Matcha runs everything on one
+-- thread: with the ESP on, the loop above could stall for over 0.1 s, and
+-- Toji's camera zoom (in to FOV 6 in ~0.12 s, window right after) was
+-- missed completely (traced: readings stopped at FOV 28.6 / 18.3). Runs
+-- only when the loop above hasn't had a turn for a frame, so never more
+-- often than normal. The ESP itself is unchanged. (_G: the main scope is
+-- at Luau's 200-local limit.)
+_G.ABAOtherTimingsTick=function()
+    if not alive or _G.ABAOtherTimingsBusy then return end
+    local now=tick and tick() or os.clock()
+    if now-(_G.ABAMainTimingAt or 0)<.016 then return end
+    _G.ABAMainTimingAt=now
+    _G.ABAOtherTimingsBusy=true
+    local inputOK,acceptsInput=pcall(macroInputAllowed)
+    if inputOK and acceptsInput then
+        pcall(update)
+        pcall(updateOtherTimings)
+    end
+    _G.ABAOtherTimingsBusy=false
+end
 -- Capture camera orientation once; use the runner's native projection for drawing.
 local rendererProjectionActive=false
 local function screenProjection(camera,nativeESP)
