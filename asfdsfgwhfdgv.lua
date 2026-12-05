@@ -3471,8 +3471,17 @@ local function mountPlayerESP()
     -- Records every cooldown read for 90 s to aba-cooldown-debug.txt so a
     -- wrong countdown can be replayed from real match data.
     espTab:Button({Name="Record cooldown debug log (90 s)",Callback=function()
-        _G.ABACooldownDebug=(tick and tick() or os.clock())
-        pcall(function() window:Notify({Title="Cooldown debug",Content="Recording for 90 s: use moves and fight."}) end)
+        local stamp=tick and tick() or os.clock()
+        _G.ABACooldownDebug=stamp
+        -- write the file right away, with the settings the log depends on
+        local header=string.format("debug log started %.3f | Mode bars=%s Move cards=%s Show yourself=%s",
+            stamp,tostring(modeOn.Value),tostring(movesOn.Value),tostring(selfOn.Value))
+        _G.ABACooldownDebugState={flag=stamp,started=stamp,nextWrite=stamp+2,
+            lines={header,"time\tplayer\tmove\traw\tsource\tactive\tstep\tshown_left\tlearned"}}
+        local ok=pcall(writefile,"aba-cooldown-debug.txt",header)
+        local text=ok and "Recording for 90 s: use moves and fight." or "Could not write aba-cooldown-debug.txt"
+        if not movesOn.Value then text=text.." Turn on Move cards first!" end
+        pcall(function() window:Notify({Title="Cooldown debug",Content=text}) end)
     end})
     espTab:Section("Value")
     local moveSize=espTab:Slider({Name="Move size (%)",Min=25,Max=200,Default=100,Increment=5,Flag="player_move_esp_size"})
@@ -5488,6 +5497,18 @@ local function mountPlayerESP()
                 local present={}
                 local me=playerKey(players.LocalPlayer)
                 local batchStarted=tick and tick() or os.clock()
+                local dbg=_G.ABACooldownDebugState
+                if dbg and _G.ABACooldownDebug==dbg.flag then
+                    local t=tick and tick() or os.clock()
+                    if t>=(dbg.nextStatus or 0) then
+                        dbg.nextStatus=t+2
+                        local tracked=0
+                        for _ in pairs(records) do tracked=tracked+1 end
+                        dbg.lines[#dbg.lines+1]=string.format("%.3f\tSTATUS\tplayers=%d tracked=%d movecards=%s",t,#list,tracked,tostring(movesOn.Value))
+                        pcall(writefile,"aba-cooldown-debug.txt",table.concat(dbg.lines,"\n"))
+                        if t-dbg.started>90 then _G.ABACooldownDebug=nil;print("[Mode ESP] cooldown debug log done") end
+                    end
+                end
                 for _,player in ipairs(list) do
                     if stopped or not alive then return end
                     if _G.ABATimingTick then pcall(_G.ABATimingTick) end
