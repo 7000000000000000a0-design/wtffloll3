@@ -1280,6 +1280,7 @@ local function runRopeSession(tplay,clock,waitFn)
             if ct==nil and hudEnabled()==nil and not jumpRopeActive() then break end
         end
         if now-started>7 then break end
+        _G.ABATimingBusyUntil=now+.3 -- pause the Mode ESP during the rope
         if cameraTimingSuspended then
             releaseRopeKey()
         else
@@ -1742,7 +1743,13 @@ local function update()
     end
     candidates=candidates or locate(character)
     -- keep tracking for as long as a ratio bar is on screen
-    if #candidates>0 then armedUntil=math.max(armedUntil,now+1) end
+    if #candidates>0 then
+        armedUntil=math.max(armedUntil,now+1)
+        -- Matcha runs every feature on one thread: pause the Mode ESP while
+        -- the bar is up so it can't delay these reads (kept in _G: the main
+        -- scope is at Luau's 200-local limit)
+        _G.ABATimingBusyUntil=now+.35
+    end
     local seen={}
     local sent=false
     if #candidates == 0 then message("Waiting for the game's ratio bar...") end
@@ -5238,6 +5245,10 @@ local function mountPlayerESP()
                 local batchStarted=tick and tick() or os.clock()
                 for _,player in ipairs(list) do
                     if stopped or not alive then return end
+                    -- hold off while a timing minigame is running
+                    while (_G.ABATimingBusyUntil or 0)>(tick and tick() or os.clock()) and not stopped and alive do
+                        task.wait(.05)
+                    end
                     local identity=playerKey(player)
                     if (identity~=me or selfOn.Value) and not isPlayerWhitelisted(player) then
                         present[identity]=true
@@ -5439,6 +5450,9 @@ local function mountPlayerESP()
     local sidebarLastError
     local function renderESP()
         if stopped or not alive then return end
+        -- a timing minigame is running (Nanami bar / jump rope): skip this
+        -- redraw so the timing gets the thread; the last frame stays shown
+        if (_G.ABATimingBusyUntil or 0)>(tick and tick() or os.clock()) then return end
         local sidebarOK,sidebarError=pcall(renderSidebar)
         if not sidebarOK then
             hideSidebar()
