@@ -4002,6 +4002,9 @@ local function mountPlayerESP()
     local function trackCooldown(history,key,cd,source,now,durationKey)
         local state=history[key]
         if not state then state={sources={},cycle=0,revision=0};history[key]=state end
+        -- when this move was last read (any value): a step seen now happened
+        -- somewhere between that read and this one
+        local previousRead=state.seen
         local ranks={HUD=1,["attribute fallback"]=2,value=3,attribute=3,["component attribute"]=4}
         local live=ranks[source]~=nil
         local function beginCycle()
@@ -4031,6 +4034,14 @@ local function mountPlayerESP()
             end
             if not best or best.first.cd>4 then return end
             local duration=(readyAt-best.first.time)*20/(20-best.first.cd)
+            -- whole-step meters: the step length from the first and last
+            -- steps' windows is far more exact than one read-late timestamp
+            local steps=best.steps
+            if steps and #steps>=2 and steps[#steps].v-steps[1].v>=4 then
+                local first,last=steps[1],steps[#steps]
+                local span=(last.lo+last.hi)/2-(first.lo+first.hi)/2
+                if span>0 then duration=span/(last.v-first.v)*20 end
+            end
             if duration<.3 or duration>300 then return end
             local old=learnedDurations[durationKey]
             -- small differences are read jitter: average; big ones are a real
@@ -4086,6 +4097,18 @@ local function mountPlayerESP()
             if series.paused then series.points={};series.rate=nil;series.endsAt=nil end
             series.high=cd;series.progressAt=now;series.paused=false
         end
+        -- ABA counts COOLDOWN up in whole steps (1 when the move ends, +1
+        -- every length/20 s, 20 = ready; checked live). Record each step with
+        -- the window it happened in, for the exact end time below.
+        if math.abs(cd-math.floor(cd+.5))<.001 then
+            local stepped=(series.last==nil and cd<=1.5) or (series.last and cd>=series.last+.5)
+            if stepped then
+                series.steps=series.steps or {}
+                local lo=previousRead and previousRead<now and previousRead>=now-3 and previousRead or now-.05
+                series.steps[#series.steps+1]={v=math.floor(cd+.5),lo=lo,hi=now}
+                while #series.steps>24 do table.remove(series.steps,1) end
+            end
+        else series.steps=nil end
         series.last=cd;series.seen=now
         local stallLimit=math.max(.75,math.min(3,(series.cadence or .5)*3))
         series.paused=now-(series.progressAt or now)>stallLimit
@@ -4148,6 +4171,23 @@ local function mountPlayerESP()
                 table.sort(ends)
                 local n=#ends
                 local candidate=n%2==0 and (ends[n/2]+ends[n/2+1])/2 or ends[(n+1)/2]
+                -- Sharper: every step v seen in (lo, hi] puts the end in
+                -- (lo+(20-v)*step, hi+(20-v)*step]. Intersecting those windows
+                -- pins the end down far tighter than any single read.
+                if series.steps and #series.steps>0 then
+                    local step=learned/20
+                    local low,highEnd=-math.huge,math.huge
+                    for _,st in ipairs(series.steps) do
+                        low=math.max(low,st.lo+(20-st.v)*step)
+                        highEnd=math.min(highEnd,st.hi+(20-st.v)*step)
+                    end
+                    if low<=highEnd then candidate=(low+highEnd)/2
+                    else
+                        -- windows disagree (length changed): newest step only
+                        local st=series.steps[#series.steps]
+                        candidate=(st.lo+st.hi)/2+(20-st.v)*step
+                    end
+                end
                 if candidate>now then series.rate=learnedRate;series.endsAt=candidate;series.exact=true end
             end
         end
