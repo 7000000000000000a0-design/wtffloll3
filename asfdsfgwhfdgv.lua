@@ -600,6 +600,16 @@ if type(memory_read) == "function" then
     if fovOffset and fovOffset>0 and fovOffset<8192 and fovOffset%4==0 then cameraFovOffset=fovOffset end
     local typeOffset=type(camera)=="table" and tonumber(camera.CameraType)
     if typeOffset and typeOffset>0 and typeOffset<8192 and typeOffset%4==0 then cameraTypeOffset=typeOffset end
+    -- animation-track offsets (jump rope reads Luffy's Jumping animation)
+    pcall(function()
+        local active=offsets.Animator and tonumber(offsets.Animator.ActiveAnimations)
+        local track=offsets.AnimationTrack
+        local animId=offsets.Misc and tonumber(offsets.Misc.AnimationId)
+        if active and track and animId and tonumber(track.Animation) and tonumber(track.TimePosition) and tonumber(track.Speed) then
+            _G.ABAAnimOffsets={active=active,anim=tonumber(track.Animation),time=tonumber(track.TimePosition),
+                speed=tonumber(track.Speed),animId=animId}
+        end
+    end)
 end
 if _G.ABAStartupToken~=startupToken then return end
 local previousNova,previousDrawings=_G.Nova,_G.ABATimingOwnedDrawings
@@ -1295,6 +1305,58 @@ local function runRopeSession(tplay,clock,waitFn)
     -- the quick check the Mode ESP already calls between its draws
     -- (_G.ABATimingTick), so ESP work can't hold the rope up. (The ESP
     -- itself is unchanged.)
+    local readRopeAnim
+    local animOff=_G.ABAAnimOffsets
+    local ropeTrack,lastFind=nil,0
+    local function readString(addr)
+        local len,cap=memory_read("uintptr_t",addr+0x10),memory_read("uintptr_t",addr+0x18)
+        if type(len)~="number" or type(cap)~="number" or len<1 or len>200 or cap<len then return nil end
+        local data=cap>=16 and memory_read("uintptr_t",addr) or addr
+        if type(data)~="number" or data<65536 then return nil end
+        local text=memory_read("string",data)
+        return type(text)=="string" and text:sub(1,len) or nil
+    end
+    local function findJumpingTrack()
+        local character=players.LocalPlayer and players.LocalPlayer.Character
+        local hum=character and character:FindFirstChildOfClass("Humanoid")
+        local animator=hum and hum:FindFirstChildOfClass("Animator")
+        if not animator then return nil end
+        local base=animator.Address+animOff.active
+        local head,size=memory_read("uintptr_t",base),memory_read("uintptr_t",base+8)
+        if type(head)~="number" or head<65536 or type(size)~="number" or size<1 or size>32 then return nil end
+        local node=memory_read("uintptr_t",head)
+        for _=1,size do
+            if type(node)~="number" or node<65536 or node==head then break end
+            local track=memory_read("uintptr_t",node+16)
+            if type(track)=="number" and track>65536 then
+                local anim=memory_read("uintptr_t",track+animOff.anim)
+                local id=type(anim)=="number" and anim>65536 and readString(anim+animOff.animId)
+                if id and id:find("106193864468620",1,true) then return track end
+            end
+            node=memory_read("uintptr_t",node)
+        end
+    end
+    -- returns the rope's phase (0..0.3833) and speed, or nil (then predict)
+    readRopeAnim=function(now)
+        if not animOff or type(memory_read)~="function" then return nil end
+        if not ropeTrack then
+            if now-lastFind<.03 then return nil end
+            lastFind=now
+            local ok,track=pcall(findJumpingTrack)
+            if not ok or not track then return nil end
+            ropeTrack=track
+            note(string.format("rope animation found %.3f",now-tplay))
+        end
+        local ok,position,speed=pcall(function()
+            return memory_read("float",ropeTrack+animOff.time),memory_read("float",ropeTrack+animOff.speed)
+        end)
+        if ok and type(position)=="number" and type(speed)=="number" and position>=0 and position<=ROPE_L+.02
+            and speed>=ROPE_S0-.05 and speed<=ROPE_SMAX+.05 then
+            return position,speed
+        end
+        ropeTrack=nil
+        return nil
+    end
     local finished=false
     local function step()
         if finished or not ropeOn or not alive then return end
@@ -1345,31 +1407,28 @@ local function runRopeSession(tplay,clock,waitFn)
                 P.pressedAt=nil
             end
             P.wasAir=airborne
-            -- a success: hop height jumps by 0.5 mid-hop -> that was a Trip
-            if airborne and P.liftAt and height~=P.lastH then
-                P.lastH=height
-                local sn=math.sin(math.min(math.max((now-P.liftAt)/.3,0),1)*math.pi)
-                if sn>=.25 then
-                    local implied=height/sn
-                    if P.prevImplied and implied-P.prevImplied>.3 then
-                        if math.abs(P.nextTrip-now)<.15 then
-                            P.k=P.k+1;P.speed=math.min(ROPE_S0+ROPE_DS*P.k,ROPE_SMAX)
-                        elseif P.lastTripOk==false and P.lastTripAt and now-P.lastTripAt<.3 then
-                            -- the game counted the last Trip as a success
-                            -- after all (hop got higher): correct it
-                            P.fails=math.max(0,P.fails-1);P.lastTripOk=true
-                            P.k=P.k+1;P.speed=math.min(ROPE_S0+ROPE_DS*P.k,ROPE_SMAX)
-                        end
-                        note(string.format("success seen %.3f (k=%d)",now-tplay,P.k))
-                        P.nextTrip=now-.008+ROPE_L/P.speed
-                        rope.resyncs=rope.resyncs+1
-                    end
-                    P.prevImplied=implied
+            -- Where the rope really is: the game plays Luffy's "Jumping"
+            -- animation in lockstep with the rope (same start 0.2, same speed,
+            -- sped up together), so its TimePosition/Speed from memory give
+            -- the rope's phase and speed exactly. Trips are where the phase
+            -- crosses 0.1 (after the first loop). (The old hop-height check
+            -- was removed: the game's hop height never changes on screen.)
+            local phase,animSpeed=readRopeAnim(now)
+            if phase then
+                if P.lastPhase and phase<P.lastPhase-.05 then P.looped=true end
+                P.lastPhase=phase
+                local toTrip
+                if not P.looped then toTrip=(ROPE_L-phase)+ROPE_TRIP
                 else
-                    P.prevImplied=nil
+                    toTrip=(ROPE_TRIP-phase)%ROPE_L
+                    if toTrip<.001 then toTrip=toTrip+ROPE_L end
                 end
+                P.nextTrip=now+toTrip/animSpeed
+                P.speed=animSpeed
+                P.k=math.max(0,math.floor((animSpeed-ROPE_S0)/ROPE_DS+.5))
+            else
+                advance(now)
             end
-            advance(now)
             local press=false
             local waitingLift=P.pressedAt and now-P.pressedAt<P.rise+.06 and not P.earlyIgnored
             local fast=ROPE_L/P.speed<.36 and P.k>=3
