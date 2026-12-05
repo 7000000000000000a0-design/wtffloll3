@@ -4506,9 +4506,16 @@ local function mountPlayerESP()
                         -- script (kept in memory, it never got confirmed).
                         local pendingKey=t.durationKey..":pending"
                         local accept=true
-                        if old and math.abs(length-old)/old<.04 then
+                        if length<3 then
+                            -- the game sometimes refills a cooldown almost at
+                            -- once (seen: Worm 1 -> 20 in 1.5 s): not a length
+                            accept=false
+                        elseif old and math.abs(length-old)/old<.04 then
                             length=old*.5+length*.5;learnedDurations[pendingKey]=nil
-                        elseif old and math.abs(length-old)/old>.15 then
+                        elseif not old or math.abs(length-old)/old>.15 then
+                            -- also for a move's FIRST length: it saved the
+                            -- first cooldown it saw unchecked (Worm 1.57 s,
+                            -- Throw 8.6 s while it later ran ~17 s)
                             local pending=learnedDurations[pendingKey]
                             if pending and math.abs(length-pending)/pending<.08 then
                                 length=(length+pending)/2;learnedDurations[pendingKey]=nil
