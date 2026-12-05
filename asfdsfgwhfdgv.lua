@@ -4364,23 +4364,36 @@ local function mountPlayerESP()
             t.active=true -- the "ready" was a misread: carry on
         end
         if not t.active or v<(t.v or 0) then
-            t.active=true;t.steps={};t.v=nil;t.shownEnd=nil;t.firstSeen=now
-            if v<=1 then t.steps[1]={v=v,lo=recent,hi=now} end
-            t.v=v
+            t.active=true;t.steps={};t.shownEnd=nil;t.firstSeen=now
+            -- known=false: first seen part-way, we don't know when it began
+            t.steps[1]={v=v,lo=v<=1 and recent or now,hi=now,known=v<=1}
+            t.v=v;t.vSince=now
         elseif v>t.v then
-            t.steps[#t.steps+1]={v=v,lo=recent,hi=now}
+            t.steps[#t.steps+1]={v=v,lo=recent,hi=now,known=true}
             while #t.steps>24 do table.remove(t.steps,1) end
-            t.v=v
+            t.v=v;t.vSince=now
         end
         local steps=t.steps
-        -- the newest run of one-at-a-time steps (a quick refill skips values)
+        local learnedStep=learned and learned/20 or nil
+        -- The newest run of normal steps. Checked live: the meter can sit at
+        -- 1 for many seconds (Ratio Technique: 9.4 s) while the move runs,
+        -- and can pause, so never measure through the step-1 phase, and
+        -- stop at a pause or at a pair that contradicts the newer ones.
         local first=#steps
-        while first>1 and steps[first].v-steps[first-1].v==1 do first=first-1 end
-        local step=learned and learned/20 or nil
+        local runLow,runHigh=.01,math.huge
+        for i=#steps,2,-1 do
+            local a,b=steps[i-1],steps[i]
+            if b.v-a.v~=1 or a.v<=1 or not a.known then break end
+            local lo,hi=b.lo-a.hi,b.hi-a.lo
+            if learnedStep and lo>learnedStep*1.5 then break end
+            local nextLow,nextHigh=math.max(runLow,lo),math.min(runHigh,hi)
+            if nextLow>nextHigh then break end
+            runLow,runHigh=nextLow,nextHigh;first=i-1
+        end
+        local step=learnedStep
+        t.precise=nil
         if #steps-first>=1 then
-            -- The step times these reads allow: every pair of steps bounds
-            -- it; keep the tightest range. A stored length inside the range
-            -- is kept; one the reads rule out is dropped for the measurement.
+            -- step times the run allows (every pair bounds it; tightest range)
             local low,high=.01,math.huge
             for i=first,#steps-1 do
                 for j=i+1,#steps do
@@ -4394,34 +4407,32 @@ local function mountPlayerESP()
             if high>=low then
                 local mid=(low+high)/2
                 local tight=(high-low)<=mid*.1
-                if step and step>=low and step<=high then -- consistent: keep
-                elseif step or span>=2 or tight then step=mid end
-                -- a precise measurement over a long run: good enough to learn
+                if learnedStep and learnedStep>=low and learnedStep<=high then step=learnedStep
+                elseif learnedStep or span>=2 or tight then step=mid end
                 t.precise=span>=6 and (high-low)<=mid*.05 and mid or nil
             end
         end
         t.step=step
         if not step then t.shownEnd=nil;return t end
-        local endAt
-        if #steps>0 then
-            -- intersect the windows, newest first; stop at one that
-            -- contradicts the newer ones (a misread)
-            local low,high=-math.huge,math.huge
-            for i=#steps,first,-1 do
-                local st=steps[i]
+        local low,high=-math.huge,math.huge
+        for i=#steps,first,-1 do
+            local st=steps[i]
+            if st.known then
                 local nextLow=math.max(low,st.lo+(20-st.v)*step)
                 local nextHigh=math.min(high,st.hi+(20-st.v)*step)
                 if nextLow>nextHigh then break end
                 low,high=nextLow,nextHigh
             end
-            endAt=(low+high)/2
-        else
-            -- first seen part-way through a step: it began up to a step ago
-            endAt=t.firstSeen+(20-v-.5)*step
         end
+        local endAt=low>-math.huge and (low+high)/2 or (t.vSince+(20-v-.5)*step)
+        -- the steps still to come can't be skipped: while the meter holds,
+        -- the countdown holds too instead of running out early
+        local floor=now+(19-v)*step
+        if endAt<floor then endAt=floor end
         -- steady countdown: small corrections ease in, real changes snap
         if not t.shownEnd or math.abs(endAt-t.shownEnd)>1 then t.shownEnd=endAt
         else t.shownEnd=t.shownEnd+(endAt-t.shownEnd)*.35 end
+        if t.shownEnd<floor then t.shownEnd=floor end
         return t
     end
     local guardbreakKeys={"Guardbreak","GuardBreak","Guardbreaks","GuardBreaks",
@@ -5859,6 +5870,16 @@ local function mountPlayerESP()
                                     if cd==nil then cd,source=20,"ready default" end
                                     local learned=entry.durationKey and learnedDurations[entry.durationKey] or nil
                                     pcall(stepCountdown,state,cd,source,now,learned)
+                                    -- debug log: record the fast reader's value changes
+                                    local dbg=_G.ABACooldownDebugState
+                                    if dbg and _G.ABACooldownDebug==dbg.flag and cd~=entry.lastCd then
+                                        local t=state.stepTrack
+                                        dbg.lines[#dbg.lines+1]=string.format("%.3f\tFAST\t%s\t%s\t%s\t%s\t%s\t%s\t%s",
+                                            now,tostring(entry.durationKey),tostring(cd),source,tostring(t and t.active),
+                                            t and t.step and string.format("%.4f",t.step) or "-",
+                                            t and t.shownEnd and string.format("%.3f",t.shownEnd-now) or "-",tostring(learned))
+                                    end
+                                    entry.lastCd=cd
                                 end
                             end
                         end
