@@ -3723,17 +3723,29 @@ local function mountPlayerESP()
                 end
             end
         end
-        -- a move's COOLDOWN read both ways (only moves on cooldown have it)
-        local pack=me and me:FindFirstChild("Backpack")
-        local ok,moves=pcall(function() return pack and pack:GetChildren() or {} end)
-        for _,move in ipairs(ok and moves or {}) do
-            local fromMemory=componentCooldown(move)
-            local fromApi=attribute(move,"COOLDOWN")
-            if number(fromMemory) and number(fromApi) then
-                if math.abs(fromMemory-fromApi)<.001 then _G.ABALayoutProbeInfo="ok (move cooldown)";return true end
-                mismatches[#mismatches+1]="COOLDOWN memory "..fromMemory.." vs "..fromApi
+        -- Moves' COOLDOWN, on every player. Finding that exact attribute name
+        -- in memory with a 0-20 value already proves the layout. (Checked
+        -- live: on some accounts the character's first attribute in memory
+        -- is SpawnTime, not SpawnChar, and GetAttribute("COOLDOWN") returns
+        -- nothing in Matcha, so the name/value comparisons had nothing to
+        -- compare and memory reading stayed off.)
+        local found
+        for _,plr in ipairs(players:GetPlayers()) do
+            local pack=plr:FindFirstChild("Backpack")
+            local ok,moves=pcall(function() return pack and pack:GetChildren() or {} end)
+            for _,move in ipairs(ok and moves or {}) do
+                local fromMemory=componentCooldown(move)
+                if number(fromMemory) then
+                    local fromApi=attribute(move,"COOLDOWN")
+                    if number(fromApi) and math.abs(fromMemory-fromApi)>=.001 then
+                        mismatches[#mismatches+1]="COOLDOWN memory "..fromMemory.." vs "..fromApi
+                    elseif fromMemory>=0 and fromMemory<=20 then
+                        found=true
+                    end
+                end
             end
         end
+        if found and #mismatches==0 then _G.ABALayoutProbeInfo="ok (move COOLDOWN found in memory)";return true end
         if #mismatches>0 then
             _G.ABALayoutProbeInfo="MISMATCH: "..table.concat(mismatches,"; ")
             return false
