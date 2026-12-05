@@ -3468,6 +3468,12 @@ local function mountPlayerESP()
     local selfOn=espTab:Toggle({Name="Show yourself",Default=false,Flag="player_esp_show_self"})
     local teamFilter=espTab:Toggle({Name="Hide teammates",Default=false,Flag="player_esp_hide_team"})
     local spectatingOn=espTab:Toggle({Name="ESP while spectating",Default=true,Flag="player_esp_while_spectating"})
+    -- Records every cooldown read for 90 s to aba-cooldown-debug.txt so a
+    -- wrong countdown can be replayed from real match data.
+    espTab:Button({Name="Record cooldown debug log (90 s)",Callback=function()
+        _G.ABACooldownDebug=(tick and tick() or os.clock())
+        pcall(function() window:Notify({Title="Cooldown debug",Content="Recording for 90 s: use moves and fight."}) end)
+    end})
     espTab:Section("Value")
     local moveSize=espTab:Slider({Name="Move size (%)",Min=25,Max=200,Default=100,Increment=5,Flag="player_move_esp_size"})
     local range=espTab:Slider({Name="Maximum distance",Min=100,Max=3000,Default=1000,Increment=50,Flag="player_esp_range"})
@@ -4781,7 +4787,7 @@ local function mountPlayerESP()
                     -- Debug log, on demand: getgenv().ABACooldownDebug=true in
                     -- Matcha records every read for 90 s to
                     -- aba-cooldown-debug.txt (only while a move is cooling down).
-                    local G=(type(getgenv)=="function" and getgenv()) or _G
+                    local G=_G
                     if G.ABACooldownDebug then
                         local dbg=_G.ABACooldownDebugState
                         if not dbg or dbg.flag~=G.ABACooldownDebug then
