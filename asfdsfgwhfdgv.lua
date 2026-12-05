@@ -1673,14 +1673,17 @@ kokuTab:Toggle({Name="Auto Jump Rope (Luffy G5)",Default=false,Flag="timing_auto
 end})
 local function localXY(obj)
     local function finite(value) return type(value)=="number" and value==value and math.abs(value)<math.huge end
-    local ok,x,y=pcall(function() return obj.Position.X.Scale,obj.Position.Y.Scale end)
-    if ok and finite(x) and finite(y) then return x,y end
+    -- Memory first: it is current on every read. Matcha's property read
+    -- only refreshes every ~0.04-0.08 s, so "unchanged" didn't mean
+    -- "stopped" and the click had to wait 0.04-0.10 s after the stop.
     if positionOffset and type(memory_read)=="function" then
         local success,a,b=pcall(function()
             return memory_read("float",obj.Address+positionOffset),memory_read("float",obj.Address+positionOffset+8)
         end)
-        if success and finite(a) and finite(b) then return a,b end
+        if success and finite(a) and finite(b) and a>-2 and a<3 and b>-2 and b<3 then return a,b,"memory" end
     end
+    local ok,x,y=pcall(function() return obj.Position.X.Scale,obj.Position.Y.Scale end)
+    if ok and finite(x) and finite(y) then return x,y,"property" end
 end
 local function updateKokushibo(now)
     local player=players.LocalPlayer
@@ -1696,12 +1699,13 @@ local function updateKokushibo(now)
     koku.seen=now
     local ok,eyes=pcall(function() return gui:GetChildren() end)
     if not ok or type(eyes)~="table" then resetKokushibo();return end
-    local changed,count=false,0
+    local changed,count,fromMemory=false,0,true
     local positions={}
     for _,eye in ipairs(eyes) do
-        local readable,x,y=pcall(localXY,eye)
+        local readable,x,y,source=pcall(localXY,eye)
         if readable and x~=nil and y~=nil then
             count=count+1
+            if source~="memory" then fromMemory=false end
             local id=timingIdentity(eye)
             local previous=koku.positions[id]
             if previous and (math.abs(x-previous.x)>.000001 or math.abs(y-previous.y)>.000001) then changed=true end
@@ -1752,7 +1756,12 @@ local function updateKokushibo(now)
     local still=now-koku.lastChange
     if still>.45 then koku.fired=true;timingLog("Kokushibo: gave up, no click within 0.45s of stop");return end
     local threshold
-    if (koku.changes or 0)>=3 and koku.maxGap then
+    if fromMemory then
+        -- memory reads change on every frame while the eyes move: no change
+        -- for 1.5x the longest gap between changes while moving (about one
+        -- frame, so it adapts to the frame rate) means they have stopped
+        threshold=math.min(.1,math.max(.025,(koku.maxGap or .02)*1.5))
+    elseif (koku.changes or 0)>=3 and koku.maxGap then
         threshold=math.min(.2,math.max(.03,koku.maxGap*1.25))
     else
         threshold=math.max(.05,(koku.maxGap or .03)*2)
