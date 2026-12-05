@@ -4301,8 +4301,11 @@ local function mountPlayerESP()
     end
     local function gameTag(instance,tag)
         if not instance then return nil end
+        -- The raw memory tag read uses a fixed Roblox layout; after an update
+        -- it can come back "no" for a tagged move. Only trust it for "yes"
+        -- and let the other checks decide otherwise.
         local direct=memoryGameTag(instance,tag)
-        if direct~=nil then return direct end
+        if direct==true then return true end
         if tag=="Guardbreaks" and taggedGuardMoves[characterKey(instance)] then return true end
         local knownFalse=false
         local ok,value=pcall(function() return instance:HasTag(tag) end)
