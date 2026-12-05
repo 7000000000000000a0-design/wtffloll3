@@ -3699,20 +3699,47 @@ local function mountPlayerESP()
     -- the one the raw readers were written for: read your character's name
     -- attribute through the raw reader and see if it's correct.
     layoutProbe=function()
+        -- Any one value that reads the same from memory and through the
+        -- normal attribute API proves the layout. Only a real disagreement
+        -- (with nothing agreeing) turns the memory readers off - that used
+        -- to rest on a single name comparison, and when it failed every
+        -- memory reader (fast cooldowns, guardbreak tags) stayed off.
         local me=players.LocalPlayer
         local character=me and me.Character
-        if not character then return nil end
+        local mismatches,cleanName={},nil
         for _,holder in ipairs({character,me}) do
-            for _,key in ipairs({"SpawnChar","LastLoadedChar"}) do
-                local raw=componentCooldown(holder,key,true)
-                if type(raw)=="string" then
-                    local expected=attribute(holder,key)
-                    if type(expected)=="string" and expected~="" then return raw==expected end
-                    -- Matcha can't confirm it another way: accept a clean name
-                    return #raw>=2 and #raw<=60 and not raw:find("[%c\128-\255]")
+            if holder then
+                for _,key in ipairs({"SpawnChar","LastLoadedChar"}) do
+                    local raw=componentCooldown(holder,key,true)
+                    if type(raw)=="string" then
+                        local expected=attribute(holder,key)
+                        if type(expected)=="string" and expected~="" then
+                            if raw==expected then _G.ABALayoutProbeInfo="ok ("..key..")";return true end
+                            mismatches[#mismatches+1]=key.." memory '"..raw:sub(1,30).."' vs '"..expected:sub(1,30).."'"
+                        elseif #raw>=2 and #raw<=60 and not raw:find("[%c\128-\255]") then
+                            cleanName=raw
+                        end
+                    end
                 end
             end
         end
+        -- a move's COOLDOWN read both ways (only moves on cooldown have it)
+        local pack=me and me:FindFirstChild("Backpack")
+        local ok,moves=pcall(function() return pack and pack:GetChildren() or {} end)
+        for _,move in ipairs(ok and moves or {}) do
+            local fromMemory=componentCooldown(move)
+            local fromApi=attribute(move,"COOLDOWN")
+            if number(fromMemory) and number(fromApi) then
+                if math.abs(fromMemory-fromApi)<.001 then _G.ABALayoutProbeInfo="ok (move cooldown)";return true end
+                mismatches[#mismatches+1]="COOLDOWN memory "..fromMemory.." vs "..fromApi
+            end
+        end
+        if #mismatches>0 then
+            _G.ABALayoutProbeInfo="MISMATCH: "..table.concat(mismatches,"; ")
+            return false
+        end
+        if cleanName then _G.ABALayoutProbeInfo="ok (clean name, unconfirmed)";return true end
+        _G.ABALayoutProbeInfo="waiting (nothing to compare yet)"
         return nil
     end
     local function numeric(parent,name)
@@ -5845,7 +5872,8 @@ local function mountPlayerESP()
                         local loops=_G.ABAFastLoops or 0
                         local rate=dbg.lastLoopsAt and (loops-(dbg.lastLoops or 0))/math.max(.001,t-dbg.lastLoopsAt) or 0
                         dbg.lastLoops,dbg.lastLoopsAt=loops,t
-                        dbg.lines[#dbg.lines+1]=string.format("%.3f\tSTATUS\tplayers=%d tracked=%d movecards=%s fastreads/s=%.1f",t,#list,tracked,tostring(movesOn.Value),rate)
+                        dbg.lines[#dbg.lines+1]=string.format("%.3f\tSTATUS\tplayers=%d tracked=%d movecards=%s fastreads/s=%.1f memory=%s probe=%s",t,#list,tracked,tostring(movesOn.Value),rate,
+                            tostring(compatibleMemoryLayout()),tostring(_G.ABALayoutProbeInfo))
                         pcall(writefile,"aba-cooldown-debug.txt",table.concat(dbg.lines,"\n"))
                         if t-dbg.started>90 then _G.ABACooldownDebug=nil;print("[Mode ESP] cooldown debug log done") end
                     end
