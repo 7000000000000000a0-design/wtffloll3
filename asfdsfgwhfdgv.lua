@@ -4364,67 +4364,79 @@ local function mountPlayerESP()
             t.active=true -- the "ready" was a misread: carry on
         end
         if not t.active or v<(t.v or 0) then
-            t.active=true;t.steps={};t.shownEnd=nil;t.firstSeen=now
-            -- known=false: first seen part-way, we don't know when it began
-            t.steps[1]={v=v,lo=v<=1 and recent or now,hi=now,known=v<=1}
+            t.active=true;t.steps={};t.shownEnd=nil
+            -- at = best guess of when this value appeared (middle of the
+            -- read window); unknown when first seen part-way through
+            t.steps[1]={v=v,at=v<=1 and (recent+now)/2 or nil}
             t.v=v;t.vSince=now
         elseif v>t.v then
-            t.steps[#t.steps+1]={v=v,lo=recent,hi=now,known=true}
+            t.steps[#t.steps+1]={v=v,at=(recent+now)/2}
             while #t.steps>24 do table.remove(t.steps,1) end
             t.v=v;t.vSince=now
         end
-        local steps=t.steps
-        local learnedStep=learned and learned/20 or nil
-        -- The newest run of normal steps. Checked live: the meter can sit at
-        -- 1 for many seconds (Ratio Technique: 9.4 s) while the move runs,
-        -- and can pause, so never measure through the step-1 phase, and
-        -- stop at a pause or at a pair that contradicts the newer ones.
-        local first=#steps
-        local runLow,runHigh=.01,math.huge
-        for i=#steps,2,-1 do
-            local a,b=steps[i-1],steps[i]
-            if b.v-a.v~=1 or a.v<=1 or not a.known then break end
-            local lo,hi=b.lo-a.hi,b.hi-a.lo
-            if learnedStep and lo>learnedStep*1.5 then break end
-            local nextLow,nextHigh=math.max(runLow,lo),math.min(runHigh,hi)
-            if nextLow>nextHigh then break end
-            runLow,runHigh=nextLow,nextHigh;first=i-1
+        local function median(values)
+            table.sort(values)
+            local n=#values
+            if n==0 then return nil end
+            if n%2==0 then return (values[n/2]+values[n/2+1])/2 end
+            return values[(n+1)/2]
         end
+        local learnedStep=learned and learned/20 or nil
+        -- Change times to trust (checked live on match logs): never step 1
+        -- (the meter can sit at 1 while the move runs), and only after the
+        -- last pause (a player's cooldowns can all stall for a second or two).
+        local pts={}
+        for _,st in ipairs(t.steps) do
+            if st.at and st.v>=2 then pts[#pts+1]=st end
+        end
+        if #pts>=2 then
+            local gaps={}
+            for i=2,#pts do gaps[#gaps+1]=(pts[i].at-pts[i-1].at)/(pts[i].v-pts[i-1].v) end
+            local sorted={}
+            for i,g in ipairs(gaps) do sorted[i]=g end
+            local typical=learnedStep or median(sorted)
+            local cut=1
+            for i=2,#pts do
+                if gaps[i-1]>typical*1.8 then cut=i end
+            end
+            if cut>1 then
+                local kept={}
+                for i=cut,#pts do kept[#kept+1]=pts[i] end
+                pts=kept
+            end
+        end
+        -- Robust step time: the median of every pair's step time, so one
+        -- uneven step barely moves it. A saved length is kept unless six or
+        -- more steps clearly disagree with it (more than 12%).
         local step=learnedStep
         t.precise=nil
-        if #steps-first>=1 then
-            -- step times the run allows (every pair bounds it; tightest range)
-            local low,high=.01,math.huge
-            for i=first,#steps-1 do
-                for j=i+1,#steps do
-                    local a,b=steps[i],steps[j]
-                    local dv=b.v-a.v
-                    low=math.max(low,(b.lo-a.hi)/dv)
-                    high=math.min(high,(b.hi-a.lo)/dv)
+        if #pts>=2 then
+            local slopes={}
+            for i=1,#pts-1 do
+                for j=i+1,#pts do
+                    slopes[#slopes+1]=(pts[j].at-pts[i].at)/(pts[j].v-pts[i].v)
                 end
             end
-            local span=steps[#steps].v-steps[first].v
-            if high>=low then
-                local mid=(low+high)/2
-                local tight=(high-low)<=mid*.1
-                if learnedStep and learnedStep>=low and learnedStep<=high then step=learnedStep
-                elseif learnedStep or span>=2 or tight then step=mid end
-                t.precise=span>=6 and (high-low)<=mid*.05 and mid or nil
+            local measured=median(slopes)
+            if measured and measured>0 then
+                if not learnedStep then step=measured
+                elseif #pts>=6 and math.abs(measured-learnedStep)/learnedStep>.12 then step=measured end
+                if #pts>=8 then t.precise=measured end
             end
         end
         t.step=step
-        if not step then t.shownEnd=nil;return t end
-        local low,high=-math.huge,math.huge
-        for i=#steps,first,-1 do
-            local st=steps[i]
-            if st.known then
-                local nextLow=math.max(low,st.lo+(20-st.v)*step)
-                local nextHigh=math.min(high,st.hi+(20-st.v)*step)
-                if nextLow>nextHigh then break end
-                low,high=nextLow,nextHigh
-            end
+        if not step or step<=0 then t.shownEnd=nil;return t end
+        -- end time: the median of what each recent step says
+        local endAt
+        if #pts>0 then
+            local ends={}
+            for i=math.max(1,#pts-7),#pts do ends[#ends+1]=pts[i].at+(20-pts[i].v)*step end
+            endAt=median(ends)
+        elseif t.steps[1] and t.steps[1].at and v<=1 then
+            endAt=t.steps[1].at+19*step
+        else
+            endAt=t.vSince+(20-v-.5)*step
         end
-        local endAt=low>-math.huge and (low+high)/2 or (t.vSince+(20-v-.5)*step)
         -- the steps still to come can't be skipped: while the meter holds,
         -- the countdown holds too instead of running out early
         local floor=now+(19-v)*step
