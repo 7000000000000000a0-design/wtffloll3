@@ -1243,14 +1243,37 @@ local function ropeRootY()
     if ok and type(y)=="number" then return y end
 end
 local function runRopeSession(tplay,clock,waitFn)
-    local P={speed=ROPE_S0,k=0,rise=.035,air=.28,wasAir=false,lead=.02,earlySent=false,earlyIgnored=false}
+    local P={speed=ROPE_S0,k=0,rise=.035,air=.28,wasAir=false,lead=.02,earlySent=false,earlyIgnored=false,
+        hops={},fails=0}
     rope.early,rope.earlyMissed=0,0
+    -- per-run trace for aba-timings-log.txt (times are seconds after the rope started)
+    local trace={}
+    local function note(text) if #trace<160 then trace[#trace+1]=text end end
+    -- were we in the air at time t? (from our own lift-off / landing times)
+    local function airborneAt(t)
+        for i=#P.hops,math.max(1,#P.hops-5),-1 do
+            local hop=P.hops[i]
+            if hop.lift<=t and (hop.land or math.huge)>=t then return true end
+        end
+        return false
+    end
     local sawScriptable=false
     P.nextTrip=tplay+(ROPE_L-ROPE_START)/ROPE_S0+ROPE_TRIP/ROPE_S0
     local M=.02
     local function advance(now)
+        -- The game (LfyJumpRope) speeds the rope up only after a successful
+        -- jump; a trip leaves the speed alone. This used to count every
+        -- predicted Trip as a success, so after the first miss every
+        -- following Trip was predicted too early (runs ended at ~2.7 s).
         while P.nextTrip<now-.05 do
-            P.k=P.k+1;P.speed=math.min(P.speed+ROPE_DS,ROPE_SMAX)
+            local ok=airborneAt(P.nextTrip)
+            if ok then
+                P.k=P.k+1;P.speed=math.min(P.speed+ROPE_DS,ROPE_SMAX)
+            else
+                P.fails=P.fails+1
+            end
+            P.lastTripAt,P.lastTripOk=P.nextTrip,ok
+            note(string.format("trip %.3f %s (k=%d)",P.nextTrip-tplay,ok and "in air" or "ON GROUND",P.k))
             P.nextTrip=P.nextTrip+ROPE_L/P.speed
         end
     end
@@ -1300,11 +1323,16 @@ local function runRopeSession(tplay,clock,waitFn)
                 end
                 P.earlySent,P.earlyIgnored=false,false
                 P.liftAt=now;P.prevImplied=nil;P.lastH=nil
+                P.hops[#P.hops+1]={lift=now}
+                while #P.hops>8 do table.remove(P.hops,1) end
+                note(string.format("lift %.3f",now-tplay))
                 if P.pressedAt then
                     local r=now-P.pressedAt
                     if r>0 and r<.2 then P.rise=P.rise*.5+r*.5 end
                 end
             elseif not airborne and P.wasAir and P.liftAt then
+                if P.hops[#P.hops] and not P.hops[#P.hops].land then P.hops[#P.hops].land=now end
+                note(string.format("land %.3f",now-tplay))
                 if P.earlySent then P.earlyIgnored=true end
                 local a=now-P.liftAt
                 if a>.15 and a<.4 then P.air=P.air*.5+a*.5 end
@@ -1320,7 +1348,13 @@ local function runRopeSession(tplay,clock,waitFn)
                     if P.prevImplied and implied-P.prevImplied>.3 then
                         if math.abs(P.nextTrip-now)<.15 then
                             P.k=P.k+1;P.speed=math.min(ROPE_S0+ROPE_DS*P.k,ROPE_SMAX)
+                        elseif P.lastTripOk==false and P.lastTripAt and now-P.lastTripAt<.3 then
+                            -- the game counted the last Trip as a success
+                            -- after all (hop got higher): correct it
+                            P.fails=math.max(0,P.fails-1);P.lastTripOk=true
+                            P.k=P.k+1;P.speed=math.min(ROPE_S0+ROPE_DS*P.k,ROPE_SMAX)
                         end
+                        note(string.format("success seen %.3f (k=%d)",now-tplay,P.k))
                         P.nextTrip=now-.008+ROPE_L/P.speed
                         rope.resyncs=rope.resyncs+1
                     end
@@ -1389,12 +1423,14 @@ local function runRopeSession(tplay,clock,waitFn)
                     P.earlyIgnored=false
                     if early then P.earlySent=true;rope.early=rope.early+1 end
                     rope.presses=rope.presses+1
+                    note(string.format("press %.3f%s next trip %.3f",now-tplay,early and " (early)" or "",P.nextTrip-tplay))
                 end
             end
         end
         waitFn()
     end
     releaseRopeKey()
+    rope.trace=table.concat(trace," | ")
     return P.k
 end
 local function startRopeWatcher()
@@ -1443,6 +1479,7 @@ local function startRopeWatcher()
                 local took=clock()-tplay
                 timingLog(string.format("Jump rope: ended after %.1fs, about %d jumps, %d presses (%.1f/s), %d re-syncs, %d early presses (%d too soon)",
                     took,jumps,rope.presses,took>0 and rope.presses/took or 0,rope.resyncs,rope.early or 0,rope.earlyMissed or 0))
+                if rope.trace and rope.trace~="" then timingLog("Jump rope trace: "..rope.trace) end
                 -- don't restart on the same minigame while it closes
                 local deadline=clock()+3
                 while ropeOn and alive and clock()<deadline
