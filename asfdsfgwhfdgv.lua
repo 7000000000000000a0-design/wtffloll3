@@ -6403,8 +6403,10 @@ xpcall(function() -- own function: the main scope is at Luau's 200-local limit
             end})
         -- the dropdown's own saved value must not override the file
         pcall(function() autoPicker:Set(auto~="" and auto or "None",true) end)
+        local started=false
         local function startup()
-            if not alive then return end
+            if started or not alive then return end
+            started=true
             if auto~="" then
                 local count=loadConfig(auto)
                 if count then notify("Config","Loaded "..auto.." ("..count.." settings)")
@@ -6413,8 +6415,19 @@ xpcall(function() -- own function: the main scope is at Luau's 200-local limit
             lastBody=encode(snapshot())
             autoReady=true
         end
-        local delayFn=task and task.delay
-        if type(delayFn)=="function" then delayFn(.5,startup) else pcall(startup) end
+        -- Load it right now: every tab is built by this point. (This used
+        -- task.delay, which never fires in Matcha, so the config never
+        -- loaded on start.) A spawned retry covers a failed first attempt.
+        local ok,err=pcall(startup)
+        if not ok then
+            started=false
+            print("[hahahahahaha] Load on start failed, retrying: "..tostring(err))
+            local spawnLater=task and task.spawn
+            local waitLater=task and task.wait
+            if type(spawnLater)=="function" and type(waitLater)=="function" then
+                spawnLater(function() waitLater(1);pcall(startup) end)
+            end
+        end
         -- auto-save: write the active config whenever a setting changes
         local spawnFn=task and task.spawn
         local waitFn=task and task.wait
