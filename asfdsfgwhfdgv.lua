@@ -4778,6 +4778,32 @@ local function mountPlayerESP()
                 if stateForMove then
                     local learned=durationKey and learnedDurations[durationKey] or nil
                     move.stepTrack=stepCountdown(stateForMove,rawCd,rawSource,now,learned)
+                    -- Debug log, on demand: getgenv().ABACooldownDebug=true in
+                    -- Matcha records every read for 90 s to
+                    -- aba-cooldown-debug.txt (only while a move is cooling down).
+                    local G=(type(getgenv)=="function" and getgenv()) or _G
+                    if G.ABACooldownDebug then
+                        local dbg=_G.ABACooldownDebugState
+                        if not dbg or dbg.flag~=G.ABACooldownDebug then
+                            dbg={flag=G.ABACooldownDebug,lines={"time\tplayer\tmove\traw\tsource\tactive\tstep\tshown_left\tlearned"},started=now,nextWrite=now+2}
+                            _G.ABACooldownDebugState=dbg
+                            print("[Mode ESP] cooldown debug log on for 90 s")
+                        end
+                        local t=move.stepTrack
+                        if now-dbg.started<=90 and ((number(rawCd) and rawCd<20) or (t and t.active)) then
+                            local playerName="?"
+                            pcall(function() playerName=tostring(player.Name) end)
+                            dbg.lines[#dbg.lines+1]=string.format("%.3f\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s",
+                                now,playerName,tostring(moveName),tostring(rawCd),tostring(rawSource),
+                                tostring(t and t.active),t and t.step and string.format("%.4f",t.step) or "-",
+                                t and t.shownEnd and string.format("%.3f",t.shownEnd-now) or "-",tostring(learned))
+                        end
+                        if now>=dbg.nextWrite and type(writefile)=="function" then
+                            dbg.nextWrite=now+2
+                            pcall(writefile,"aba-cooldown-debug.txt",table.concat(dbg.lines,"\n"))
+                            if now-dbg.started>90 then G.ABACooldownDebug=nil;print("[Mode ESP] cooldown debug log done") end
+                        end
+                    end
                 end
             end
             local history=record and record.cooldowns[tostring(move.instance)]
