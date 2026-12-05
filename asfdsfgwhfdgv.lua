@@ -4105,6 +4105,66 @@ local function mountPlayerESP()
             if seconds and seconds>.2 and seconds<600 then learnedDurations[key]=seconds end
         end
     end)
+    -- Built-in lengths learned in matches so far (character|move), so they
+    -- are never lost and every copy of the script starts with them. The
+    -- game client has no cooldown table (the server owns them): every other
+    -- character's moves are learned by watching anyone in the server use
+    -- them, and saved to the file above. Learned values win over these.
+    for key,seconds in pairs({
+        ["Future Trunks|After Image"]=5.3693,
+        ["Future Trunks|Blazing Rush"]=10.5270,
+        ["Future Trunks|Burning Attack"]=10.6673,
+        ["Future Trunks|Buster Cannon"]=20.6044,
+        ["Future Trunks|Rapid Sword Stream"]=20.3689,
+        ["Gin|Rapid Thrusts"]=15.5682,
+        ["Gin|Shoot to Kill"]=15.5656,
+        ["Gin|Sweep"]=15.5065,
+        ["Hatsune Miku|Virtual Idol!"]=13.2688,
+        ["Inosuke Hashibira|Boar Rush"]=13.9820,
+        ["Inosuke Hashibira|Slice N' Dice"]=15.2820,
+        ["Inosuke Hashibira|Sudden-Throwing Pierce"]=12.6890,
+        ["Inosuke Hashibira|Whirling Fang"]=17.9609,
+        ["Ishtar|Gem Shot"]=8.5150,
+        ["Ishtar|Maana Blast"]=22.0846,
+        ["Ishtar|Starlight Shot"]=15.8418,
+        ["Itachi|Amaterasu"]=18.0879,
+        ["Itachi|Demonic Illusion"]=20.4775,
+        ["Itachi|Fireball Jutsu"]=20.7749,
+        ["Luffy [Emporer]|Hydra"]=15.3609,
+        ["Luffy [Emporer]|Jumprope"]=15.2324,
+        ["Luffy [Emporer]|Rubberize"]=10.2391,
+        ["Luffy [Emporer]|Toon Force"]=10.2418,
+        ["Nanami|7:3 Combo"]=14.5803,
+        ["Nanami|Bisecting Slash"]=17.6202,
+        ["Nanami|Ratio Technique"]=12.6334,
+        ["Nanami|Retirement Kick"]=10.6093,
+        ["Tengen Uzui|Assistance"]=10.6457,
+        ["Tengen Uzui|Constant Resounding Slashes"]=24.5752,
+        ["Tengen Uzui|Esoteric Combo"]=15.6790,
+        ["Tengen Uzui|Explosive Beads"]=16.5652,
+        ["Tengen Uzui|Perfect Tempo"]=15.5020,
+        ["Tengen Uzui|Smoke Bomb"]=24.6071,
+        ["Tengen Uzui|String Performance: Rhythm"]=35.5567,
+        ["Tengen Uzui|Tempo"]=15.6523,
+        ["Toji|Jump"]=13.5550,
+        ["Toji|Knife"]=12.5556,
+        ["Toji|Slasher"]=16.5342,
+        ["Toji|Throw"]=8.6146,
+        ["Toji|Worm"]=10.5071,
+        ["Vegeta [Android Saga]|Amazing Impact"]=15.2828,
+        ["Vegeta [Android Saga]|Big Bang"]=18.9871,
+        ["Vegeta [Android Saga]|Final Flash"]=35.4778,
+        ["Vegeta [Android Saga]|Punch Barrage"]=10.3745,
+        ["Yuji Itadori|Black Flash"]=7.6197,
+        ["Yuji Itadori|Divergent Fists"]=4.2260,
+        ["Yuji Itadori|Skull Smash"]=5.4296,
+        ["Zoro [Pre-Timeskip]|Onigiri"]=21.1627,
+        ["Zoro [Pre-Timeskip]|Saikuru"]=20.7392,
+        ["Zoro [Pre-Timeskip]|Shishi Sonson"]=20.5710,
+        ["Zoro [Pre-Timeskip]|Toru"]=25.8267,
+    }) do
+        if learnedDurations[key]==nil then learnedDurations[key]=seconds end
+    end
     local function saveDurations(now)
         if not durationsDirty or now<nextDurationSave or type(writefile)~="function" then return end
         durationsDirty=false;nextDurationSave=now+5
@@ -4551,10 +4611,14 @@ local function mountPlayerESP()
                             accept=false
                         elseif old and math.abs(length-old)/old<.04 then
                             length=old*.5+length*.5;learnedDurations[pendingKey]=nil
+                        elseif not old and (t.preciseCount or 0)>=15 then
+                            -- a move's first length from ONE clean cooldown:
+                            -- 15+ steps at one steady pace, finished on time
+                            learnedDurations[pendingKey]=nil
                         elseif not old or math.abs(length-old)/old>.15 then
-                            -- also for a move's FIRST length: it saved the
-                            -- first cooldown it saw unchecked (Worm 1.57 s,
-                            -- Throw 8.6 s while it later ran ~17 s)
+                            -- otherwise a first length, or a big change, must
+                            -- repeat in two cooldowns (Worm once saved an
+                            -- instant refill as 1.57 s; Throw 8.6 s, later ~17 s)
                             local pending=learnedDurations[pendingKey]
                             if pending and math.abs(length-pending)/pending<.08 then
                                 length=(length+pending)/2;learnedDurations[pendingKey]=nil
@@ -4659,6 +4723,7 @@ local function mountPlayerESP()
                 elseif #pts>=3 and math.abs(measured-learnedStep)/learnedStep>.3 then step=measured
                 elseif #pts>=6 and math.abs(measured-learnedStep)/learnedStep>.12 then step=measured end
                 if #pts>=8 then t.precise=measured end
+                t.preciseCount=#pts
             end
         end
         t.step=step
