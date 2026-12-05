@@ -1698,6 +1698,18 @@ local function updateOtherTimings()
         if cam and updateGTCamera(cam,now) then
             flash={last=nil,minimum=math.huge,descending=false,fired=false}
         elseif type(fov)=="number" then
+            -- trace each zoom for aba-timings-log.txt: every FOV the script
+            -- saw (time since the zoom began) and when it clicked
+            if fov<60 then
+                flash.trace=flash.trace or {start=now,parts={}}
+                if #flash.trace.parts<60 then
+                    flash.trace.parts[#flash.trace.parts+1]=string.format("%.3f:%.1f",now-flash.trace.start,fov)
+                end
+            elseif flash.trace and fov>=65 then
+                timingLog("Camera zoom: min FOV "..string.format("%.1f",flash.minimum<math.huge and flash.minimum or fov)
+                    ..(flash.fired and ", clicked" or ", NO click").." | "..table.concat(flash.trace.parts," "))
+                flash.trace=nil
+            end
             if flash.last then
                 local delta=fov-flash.last
                 if delta<-.05 then flash.descending=true end
@@ -1717,6 +1729,7 @@ local function updateOtherTimings()
                     local ready=now-lastProfileClick>=m1Cooldown and now-lastNanamiClick>=quietAfterNanami
                     if ready and type(mouse1click)=="function" then
                         mouse1click();flash.fired=true
+                        if flash.trace then flash.trace.parts[#flash.trace.parts+1]="CLICK" end
                         lastProfileClick=now
                         
                         print("[ABA Timings v8] Black Flash zoom click; FOV="..tostring(fov)..", minimum="..tostring(flash.minimum))
