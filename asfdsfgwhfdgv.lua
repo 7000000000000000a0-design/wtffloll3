@@ -4529,6 +4529,51 @@ local function mountPlayerESP()
         if t.shownEnd<floor then t.shownEnd=floor end
         return t
     end
+    -- Fast cooldown reader: only each move's COOLDOWN value (3-4 cached
+    -- memory reads per move). Matcha runs everything on one thread and the
+    -- full move scan reads a player in one ~0.3 s chunk, so a loop of its
+    -- own only got a turn every ~0.6 s (seen in the debug log). The scan and
+    -- the drawing code therefore call this between moves/players too; it
+    -- runs at most every 0.025 s.
+    local lastCooldownPoll=0
+    local function pollCooldowns()
+        local clock=tick and tick() or os.clock()
+        if clock-lastCooldownPoll<.025 then return end
+        lastCooldownPoll=clock
+        if movesOn.Value and compatibleMemoryLayout() then
+            local now=tick and tick() or os.clock()
+            _G.ABAFastLoops=(_G.ABAFastLoops or 0)+1
+            for _,record in pairs(records) do
+                local poll,cooldowns=record.cooldownPoll,record.cooldowns
+                if poll and cooldowns then
+                    for key,entry in pairs(poll) do
+                        local state=cooldowns[key]
+                        if not state or now-entry.seen>3 then poll[key]=nil
+                        else
+                            local ok,cd=fastCooldown(entry,now)
+                            if ok then
+                                local source="component attribute"
+                                if cd==nil then cd,source=20,"ready default" end
+                                local learned=entry.durationKey and learnedDurations[entry.durationKey] or nil
+                                pcall(stepCountdown,state,cd,source,now,learned)
+                                -- debug log: record the fast reader's value changes
+                                local dbg=_G.ABACooldownDebugState
+                                if dbg and _G.ABACooldownDebug==dbg.flag and cd~=entry.lastCd then
+                                    local t=state.stepTrack
+                                    dbg.lines[#dbg.lines+1]=string.format("%.3f\tFAST\t%s\t%s\t%s\t%s\t%s\t%s\t%s",
+                                        now,tostring(entry.durationKey),tostring(cd),source,tostring(t and t.active),
+                                        t and t.step and string.format("%.4f",t.step) or "-",
+                                        t and t.shownEnd and string.format("%.3f",t.shownEnd-now) or "-",tostring(learned))
+                                end
+                                entry.lastCd=cd
+                            end
+                        end
+                    end
+                end
+            end
+            saveDurations(now)
+        end
+    end
     local guardbreakKeys={"Guardbreak","GuardBreak","Guardbreaks","GuardBreaks",
         "GUARDBREAK","GUARDBREAKS","GuardBreakMove","CanGuardBreak","BreaksGuard","BlockBreak","Blockbreak","GB"}
     local function guardbreakBoolean(value)
@@ -4847,6 +4892,7 @@ local function mountPlayerESP()
             local success,children=pcall(function() return container:GetChildren() end)
             if not success then return end
             for _,move in ipairs(children) do
+                pcall(pollCooldowns)
                 local config=child(move,".Config")
                 local identity=characterKey(move)
                 if config and move.ClassName=="Configuration" and not seen[identity] then
@@ -4905,6 +4951,7 @@ local function mountPlayerESP()
             end
         end
         for _,move in ipairs(moves) do
+            pcall(pollCooldowns)
             -- Resolve again after inferred slots are assigned, so the correct
             -- HUD variant/InfoTag also works for moves lacking Slot markers.
             if move.moveObject then
@@ -5549,6 +5596,7 @@ local function mountPlayerESP()
         end)
         if not espView.spectating and okDistance and number(distance) and distance>range.Value then hide(record);return end
         if now>=record.nextRead then
+            pcall(pollCooldowns)
             if modeOn.Value then
                 local success,value=pcall(readMode,player,character)
                 if success and number(value) then
@@ -5670,6 +5718,7 @@ local function mountPlayerESP()
                 for _,player in ipairs(list) do
                     if stopped or not alive then return end
                     if _G.ABATimingTick then pcall(_G.ABATimingTick) end
+                    pcall(pollCooldowns)
                     local identity=playerKey(player)
                     if (identity~=me or selfOn.Value) and not isPlayerWhitelisted(player) then
                         present[identity]=true
@@ -5914,6 +5963,7 @@ local function mountPlayerESP()
         end
         for _,sample in ipairs(samples) do
             if _G.ABATimingTick then pcall(_G.ABATimingTick) end
+            pcall(pollCooldowns)
             local success,err=pcall(updatePlayer,sample.player,sample.record,now,frame,sample)
             if not success then reportPlayerError(sample.record,sample.player,err)
             else sample.record.lastError=nil end
@@ -5950,44 +6000,9 @@ local function mountPlayerESP()
         if now-lastRenderSignal>.1 then renderESP() end
     end)
     task.spawn(refreshPlayerData)
-    -- Fast cooldown reader: only each move's COOLDOWN value (a few memory
-    -- reads), ~30 times a second, so every step's time is known to ~0.03 s
-    -- instead of the ~0.6 s between full move scans.
     task.spawn(function()
         while not stopped and alive do
-            if movesOn.Value and compatibleMemoryLayout() then
-                local now=tick and tick() or os.clock()
-                _G.ABAFastLoops=(_G.ABAFastLoops or 0)+1
-                for _,record in pairs(records) do
-                    local poll,cooldowns=record.cooldownPoll,record.cooldowns
-                    if poll and cooldowns then
-                        for key,entry in pairs(poll) do
-                            local state=cooldowns[key]
-                            if not state or now-entry.seen>3 then poll[key]=nil
-                            else
-                                local ok,cd=fastCooldown(entry,now)
-                                if ok then
-                                    local source="component attribute"
-                                    if cd==nil then cd,source=20,"ready default" end
-                                    local learned=entry.durationKey and learnedDurations[entry.durationKey] or nil
-                                    pcall(stepCountdown,state,cd,source,now,learned)
-                                    -- debug log: record the fast reader's value changes
-                                    local dbg=_G.ABACooldownDebugState
-                                    if dbg and _G.ABACooldownDebug==dbg.flag and cd~=entry.lastCd then
-                                        local t=state.stepTrack
-                                        dbg.lines[#dbg.lines+1]=string.format("%.3f\tFAST\t%s\t%s\t%s\t%s\t%s\t%s\t%s",
-                                            now,tostring(entry.durationKey),tostring(cd),source,tostring(t and t.active),
-                                            t and t.step and string.format("%.4f",t.step) or "-",
-                                            t and t.shownEnd and string.format("%.3f",t.shownEnd-now) or "-",tostring(learned))
-                                    end
-                                    entry.lastCd=cd
-                                end
-                            end
-                        end
-                    end
-                end
-                saveDurations(now)
-            end
+            pcall(pollCooldowns)
             task.wait(.03)
         end
     end)
