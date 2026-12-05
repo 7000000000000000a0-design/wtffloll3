@@ -5986,7 +5986,7 @@ destroyMahoragaCounter = mountMahoragaCounter()
 -- Configs (Settings tab): save every setting under a name, load it later,
 -- and optionally load one automatically when the menu starts. Toggles start
 -- off on their own; a config is how you bring your setup back.
-do
+xpcall(function() -- own function: the main scope is at Luau's 200-local limit
     local folder="hahahahahaha/configs"
     local indexFile,autoFile=folder.."/index.txt",folder.."/autoload.txt"
     local settings=window.SettingsTab
@@ -6147,7 +6147,7 @@ do
             if type(delayFn)=="function" then delayFn(.5,run) else pcall(run) end
         end
     end
-end
+end,function(e) print("[hahahahahaha] Configs unavailable: "..tostring(e)) end)
 
 
 print("[hahahahahaha] Loaded. Open Timings for Nanami, Camera Timings, Kokushibo and Miku, or Head Ride for Head Ride controls. Right Shift shows/hides the menu.")
