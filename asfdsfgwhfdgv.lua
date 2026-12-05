@@ -1280,7 +1280,6 @@ local function runRopeSession(tplay,clock,waitFn)
             if ct==nil and hudEnabled()==nil and not jumpRopeActive() then break end
         end
         if now-started>7 then break end
-        _G.ABATimingBusyUntil=now+.3 -- pause the Mode ESP during the rope
         if cameraTimingSuspended then
             releaseRopeKey()
         else
@@ -1743,13 +1742,7 @@ local function update()
     end
     candidates=candidates or locate(character)
     -- keep tracking for as long as a ratio bar is on screen
-    if #candidates>0 then
-        armedUntil=math.max(armedUntil,now+1)
-        -- Matcha runs every feature on one thread: pause the Mode ESP while
-        -- the bar is up so it can't delay these reads (kept in _G: the main
-        -- scope is at Luau's 200-local limit)
-        _G.ABATimingBusyUntil=now+.35
-    end
+    if #candidates>0 then armedUntil=math.max(armedUntil,now+1) end
     local seen={}
     local sent=false
     if #candidates == 0 then message("Waiting for the game's ratio bar...") end
@@ -1760,6 +1753,7 @@ local function update()
         local prompt=prompts[key] or {fired=false}
         prompts[key]=prompt
         local ratio,method=readRatio(bar,cutter)
+        prompt.bar,prompt.cutter,prompt.seenAt=bar,cutter,now
         if ratio then
             if ratio == ratio and ratio >= -.1 and ratio <= 1.1 then
                 -- A reused GUI can contain multiple timing rounds within one move.
@@ -1797,6 +1791,37 @@ local function update()
         end
     end
     for key in pairs(prompts) do if not seen[key] then prompts[key]=nil end end
+end
+-- Quick Nanami check the Mode ESP calls between each player it reads or
+-- draws. Matcha runs every feature on one thread, so without this a long
+-- ESP pass could hold up the bar reads; this way the ESP keeps running and
+-- Nanami never waits more than one player's worth of ESP work. It only
+-- touches bars update() is already tracking (one memory read each).
+-- (Stored in _G: the main scope is at Luau's 200-local limit.)
+_G.ABATimingTick=function()
+    if not enabled or not alive then return end
+    local now=tick and tick() or os.clock()
+    if now-(_G.ABANanamiTickAt or 0)<.002 then return end
+    _G.ABANanamiTickAt=now
+    for _,prompt in pairs(prompts) do
+        if not prompt.fired and prompt.cutter and prompt.seenAt and now-prompt.seenAt<.3 then
+            local ratio,method=readRatio(prompt.bar,prompt.cutter)
+            if ratio and ratio==ratio and ratio>=-.1 and ratio<=1.1 then
+                if prompt.last and prompt.last>=.65 and ratio<.3 then prompt.fired=false end
+                prompt.last=ratio
+                if ratio>=.692 and ratio<=.719 then
+                    if suspendInputBuffer then suspendInputBuffer() end
+                    local accepted,result=pcall(mouse1click)
+                    if accepted and result~=false then
+                        prompt.fired=true
+                        lastNanamiClick=now
+                        timingLog("Nanami: click at ratio "..string.format("%.4f",ratio).." via "..tostring(method).." (between ESP draws)")
+                        message("Timing click sent; watching for the next prompt...")
+                    end
+                end
+            end
+        end
+    end
 end
 
 -- Lua equivalent of x.ahk. All key codes below are Windows virtual-key codes.
@@ -5245,10 +5270,7 @@ local function mountPlayerESP()
                 local batchStarted=tick and tick() or os.clock()
                 for _,player in ipairs(list) do
                     if stopped or not alive then return end
-                    -- hold off while a timing minigame is running
-                    while (_G.ABATimingBusyUntil or 0)>(tick and tick() or os.clock()) and not stopped and alive do
-                        task.wait(.05)
-                    end
+                    if _G.ABATimingTick then pcall(_G.ABATimingTick) end
                     local identity=playerKey(player)
                     if (identity~=me or selfOn.Value) and not isPlayerWhitelisted(player) then
                         present[identity]=true
@@ -5450,10 +5472,9 @@ local function mountPlayerESP()
     local sidebarLastError
     local function renderESP()
         if stopped or not alive then return end
-        -- a timing minigame is running (Nanami bar / jump rope): skip this
-        -- redraw so the timing gets the thread; the last frame stays shown
-        if (_G.ABATimingBusyUntil or 0)>(tick and tick() or os.clock()) then return end
+        if _G.ABATimingTick then pcall(_G.ABATimingTick) end
         local sidebarOK,sidebarError=pcall(renderSidebar)
+        if _G.ABATimingTick then pcall(_G.ABATimingTick) end
         if not sidebarOK then
             hideSidebar()
             if tostring(sidebarError)~=sidebarLastError then
@@ -5477,6 +5498,7 @@ local function mountPlayerESP()
         for _,cached in pairs(preparedPlayers) do
             if not espPlayerVisible(cached.player) then hide(cached.record)
             else
+                if _G.ABATimingTick then pcall(_G.ABATimingTick) end
                 local sample={player=cached.player,record=cached.record,character=cached.character,root=cached.root}
                 local success,position=pcall(freshRootPosition,sample.root)
                 if success and position then
@@ -5492,6 +5514,7 @@ local function mountPlayerESP()
             return
         end
         for _,sample in ipairs(samples) do
+            if _G.ABATimingTick then pcall(_G.ABATimingTick) end
             local success,err=pcall(updatePlayer,sample.player,sample.record,now,frame,sample)
             if not success then reportPlayerError(sample.record,sample.player,err)
             else sample.record.lastError=nil end
