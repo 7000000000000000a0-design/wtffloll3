@@ -4048,6 +4048,10 @@ local function mountPlayerESP()
                 if entry.first and rank and (not bestRank or rank>bestRank) then best,bestRank=entry,rank end
             end
             if not best or best.first.cd>4 then return end
+            -- Off: lengths are now learned by stepCountdown from the fast
+            -- cooldown reader (0.03 s reads). This one, fed by ~0.6 s reads,
+            -- kept learning wrong lengths (Bisecting Slash 17.4 s -> 8.9 s).
+            if true then return end
             local duration=(readyAt-best.first.time)*20/(20-best.first.cd)
             -- whole-step meters: the step length from the first and last
             -- steps' windows is far more exact than one read-late timestamp
@@ -4334,6 +4338,16 @@ local function mountPlayerESP()
                 t.readyReads=(t.readyReads or 0)+1
                 t.readyAt=t.readyAt or now
                 if (t.shownEnd and t.shownEnd-now<.4) or (t.readyReads>=3 and now-t.readyAt>=.25) then
+                    -- finished on time after a precisely measured run: learn
+                    -- this move's length (used before the next run's steps)
+                    if t.precise and t.durationKey and t.shownEnd and math.abs(t.shownEnd-now)<.4 then
+                        local length=t.precise*20
+                        local old=learnedDurations[t.durationKey]
+                        if old and math.abs(length-old)/old<.04 then length=old*.5+length*.5 end
+                        if length>=1 and length<=300 then
+                            learnedDurations[t.durationKey]=length;durationsDirty=true
+                        end
+                    end
                     t.active=false;t.endedAt=now
                 end
             end
@@ -4364,15 +4378,26 @@ local function mountPlayerESP()
         while first>1 and steps[first].v-steps[first-1].v==1 do first=first-1 end
         local step=learned and learned/20 or nil
         if #steps-first>=1 then
-            -- the step times these reads allow; a stored length inside that
-            -- range is kept, one outside it is pulled to the nearest edge
-            local a,b=steps[first],steps[#steps]
-            local dv=b.v-a.v
-            local low=math.max(.01,(b.lo-a.hi)/dv)
-            local high=(b.hi-a.lo)/dv
+            -- The step times these reads allow: every pair of steps bounds
+            -- it; keep the tightest range. A stored length inside the range
+            -- is kept; one the reads rule out is dropped for the measurement.
+            local low,high=.01,math.huge
+            for i=first,#steps-1 do
+                for j=i+1,#steps do
+                    local a,b=steps[i],steps[j]
+                    local dv=b.v-a.v
+                    low=math.max(low,(b.lo-a.hi)/dv)
+                    high=math.min(high,(b.hi-a.lo)/dv)
+                end
+            end
+            local span=steps[#steps].v-steps[first].v
             if high>=low then
-                if step then step=math.min(math.max(step,low),high)
-                elseif dv>=2 then step=(low+high)/2 end
+                local mid=(low+high)/2
+                local tight=(high-low)<=mid*.1
+                if step and step>=low and step<=high then -- consistent: keep
+                elseif step or span>=2 or tight then step=mid end
+                -- a precise measurement over a long run: good enough to learn
+                t.precise=span>=6 and (high-low)<=mid*.05 and mid or nil
             end
         end
         t.step=step
@@ -4793,6 +4818,13 @@ local function mountPlayerESP()
                 if stateForMove then
                     local learned=durationKey and learnedDurations[durationKey] or nil
                     move.stepTrack=stepCountdown(stateForMove,rawCd,rawSource,now,learned)
+                    -- the fast cooldown reader keeps this tracker current
+                    -- between these (slow, ~0.6 s) full move scans
+                    local tracker=stateForMove.stepTrack
+                    if tracker then tracker.durationKey=durationKey end
+                    move.liveTrack=tracker
+                    record.cooldownPoll=record.cooldownPoll or {}
+                    record.cooldownPoll[tostring(move.instance)]={move=move.moveObject,durationKey=durationKey,seen=now}
                     -- Debug log, on demand: getgenv().ABACooldownDebug=true in
                     -- Matcha records every read for 90 s to
                     -- aba-cooldown-debug.txt (only while a move is cooling down).
@@ -5101,7 +5133,17 @@ local function mountPlayerESP()
         local value=move.cd
         -- step-meter countdown: recompute from the end time on every frame,
         -- so the fill drains smoothly instead of jumping per read
-        if number(move.stepEndsAt) and number(move.stepLength) and move.stepLength>0 and number(now) then
+        local live=move.liveTrack
+        if live and number(now) then
+            if live.active and number(live.shownEnd) and number(live.step) and live.step>0 then
+                value=math.max(0,math.min(20,20-(live.shownEnd-now)/live.step))
+                if live.shownEnd-now>.05 then value=math.min(value,19.999) end
+            elseif live.active and number(live.v) then
+                value=math.min(19.999,live.v)
+            elseif not live.active and live.endedAt and now-live.endedAt<5 then
+                value=20 -- the fast reader saw it become ready
+            end
+        elseif number(move.stepEndsAt) and number(move.stepLength) and move.stepLength>0 and number(now) then
             value=math.max(0,math.min(20,20-(move.stepEndsAt-now)/move.stepLength))
             if move.stepEndsAt-now>.05 then value=math.min(value,19.999) end
         end
@@ -5187,7 +5229,12 @@ local function mountPlayerESP()
             text("Name"..row,line,x+w/2,nameY+(row-1)*lineHeight,nameSize,true)
         end
         local seconds=number(move.cooldownSeconds) and move.cooldownSeconds or nil
-        if seconds and number(move.cooldownEndsAt) then
+        local live=move.liveTrack
+        if live and live.active and number(live.shownEnd) and number(now) then
+            seconds=math.max(1,math.ceil(live.shownEnd-now-.000001))
+        elseif live and live.active then
+            seconds=nil
+        elseif seconds and number(move.cooldownEndsAt) then
             if now>(move.cooldownFreshUntil or 0) then seconds=nil
             else seconds=math.min(seconds,math.max(1,math.ceil(move.cooldownEndsAt-now-.000001))) end
         end
@@ -5792,6 +5839,36 @@ local function mountPlayerESP()
         if now-lastRenderSignal>.1 then renderESP() end
     end)
     task.spawn(refreshPlayerData)
+    -- Fast cooldown reader: only each move's COOLDOWN value (a few memory
+    -- reads), ~30 times a second, so every step's time is known to ~0.03 s
+    -- instead of the ~0.6 s between full move scans.
+    task.spawn(function()
+        while not stopped and alive do
+            if movesOn.Value and compatibleMemoryLayout() then
+                local now=tick and tick() or os.clock()
+                for _,record in pairs(records) do
+                    local poll,cooldowns=record.cooldownPoll,record.cooldowns
+                    if poll and cooldowns then
+                        for key,entry in pairs(poll) do
+                            local state=cooldowns[key]
+                            if not state or now-entry.seen>3 then poll[key]=nil
+                            else
+                                local ok,cd=pcall(componentCooldown,entry.move)
+                                if ok then
+                                    local source="component attribute"
+                                    if cd==nil then cd,source=20,"ready default" end
+                                    local learned=entry.durationKey and learnedDurations[entry.durationKey] or nil
+                                    pcall(stepCountdown,state,cd,source,now,learned)
+                                end
+                            end
+                        end
+                    end
+                end
+                saveDurations(now)
+            end
+            task.wait(.03)
+        end
+    end)
     return function()
         if stopped then return end
         stopped=true
