@@ -4494,18 +4494,29 @@ local function mountPlayerESP()
         for _,st in ipairs(t.steps) do
             if st.at and st.v>=2 then pts[#pts+1]=st end
         end
-        if #pts>=2 then
+        -- Where the current pace began. Seen in logs: a cooldown can switch
+        -- pace mid-way (Bisecting Slash 0.45 -> 0.89 s/step at step 12) and
+        -- can pause for a step. A pace change = two steps in a row both
+        -- >1.5x faster/slower than before and agreeing with each other; a
+        -- pause = one step >1.8x long with a normal step after it. Either
+        -- way, measure only from there on.
+        if #pts>=3 then
             local gaps={}
-            for i=2,#pts do gaps[#gaps+1]=(pts[i].at-pts[i-1].at)/(pts[i].v-pts[i-1].v) end
-            local sorted={}
-            for i,g in ipairs(gaps) do sorted[i]=g end
-            -- judge pauses against the steps actually seen; a wrong saved
-            -- length made every normal step look like a pause (log: Bisecting
-            -- Slash saved as 9.08 s, real 17.4 s, 8 s off all cooldown)
-            local typical=#gaps>=3 and median(sorted) or learnedStep or median(sorted)
+            for i=1,#pts-1 do gaps[i]=(pts[i+1].at-pts[i].at)/(pts[i+1].v-pts[i].v) end
             local cut=1
-            for i=2,#pts do
-                if gaps[i-1]>typical*1.8 then cut=i end
+            for k=2,#gaps-1 do
+                local window={}
+                for i=cut,k-1 do window[#window+1]=gaps[i] end
+                local ref=median(window)
+                if ref and ref>0 then
+                    local a,b=gaps[k],gaps[k+1]
+                    if a>0 and b>0 and ((a>ref*1.5 and b>ref*1.5) or (a<ref/1.5 and b<ref/1.5))
+                        and math.max(a,b)/math.min(a,b)<1.35 then
+                        cut=k
+                    elseif a>ref*1.8 and math.abs(b-ref)/ref<.35 then
+                        cut=k+1
+                    end
+                end
             end
             if cut>1 then
                 local kept={}
