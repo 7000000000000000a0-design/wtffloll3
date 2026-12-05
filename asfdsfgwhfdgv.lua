@@ -4037,16 +4037,38 @@ local function mountPlayerESP()
             -- whole-step meters: the step length from the first and last
             -- steps' windows is far more exact than one read-late timestamp
             local steps=best.steps
-            if steps and #steps>=2 and steps[#steps].v-steps[1].v>=4 then
+            if steps and #steps>=2 then
+                -- Only an ordinary cooldown teaches a length: every step seen
+                -- one at a time (+1 each). The game sometimes refills a
+                -- cooldown in a fraction of a second (seen live: 1->20 in
+                -- 0.33 s); reads then skip values, and learning from that
+                -- once turned 17.4 s into 0.42 s.
+                if #steps<5 then return end
+                for i=2,#steps do
+                    if steps[i].v-steps[i-1].v~=1 then return end
+                end
                 local first,last=steps[1],steps[#steps]
                 local span=(last.lo+last.hi)/2-(first.lo+first.hi)/2
-                if span>0 then duration=span/(last.v-first.v)*20 end
+                if span<=0 then return end
+                duration=span/(last.v-first.v)*20
             end
-            if duration<.3 or duration>300 then return end
+            if duration<1 or duration>300 then return end
             local old=learnedDurations[durationKey]
-            -- small differences are read jitter: average; big ones are a real
-            -- change (cooldown reduction, mode): replace
-            if old and math.abs(duration-old)/old<.04 then duration=old*.5+duration*.5 end
+            -- small differences are read jitter: average. A big change (mode,
+            -- cooldown reduction) must show up in two cycles in a row before
+            -- it replaces the known length. (Pending values live in _G: the
+            -- script's main scope is at Luau's 200-local limit.)
+            local pendingDurations=_G.ABAPendingDurations or {}
+            _G.ABAPendingDurations=pendingDurations
+            if old and math.abs(duration-old)/old<.04 then
+                duration=old*.5+duration*.5;pendingDurations[durationKey]=nil
+            elseif old then
+                local pending=pendingDurations[durationKey]
+                if not pending or math.abs(duration-pending)/pending>=.04 then
+                    pendingDurations[durationKey]=duration;return
+                end
+                duration=(duration+pending)/2;pendingDurations[durationKey]=nil
+            end
             learnedDurations[durationKey]=duration;durationsDirty=true
         end
         local function markReady()
@@ -4176,6 +4198,14 @@ local function mountPlayerESP()
                 -- pins the end down far tighter than any single read.
                 if series.steps and #series.steps>0 then
                     local step=learned/20
+                    -- two or more steps seen one at a time measure the real
+                    -- step; trust that over a stored length that disagrees
+                    local st=series.steps
+                    local a,b=st[1],st[#st]
+                    if #st>=2 and b.v-a.v==#st-1 then
+                        local measured=((b.lo+b.hi)/2-(a.lo+a.hi)/2)/(b.v-a.v)
+                        if measured>0 and math.abs(measured-step)/step>.15 then step=measured end
+                    end
                     local low,highEnd=-math.huge,math.huge
                     for _,st in ipairs(series.steps) do
                         low=math.max(low,st.lo+(20-st.v)*step)
