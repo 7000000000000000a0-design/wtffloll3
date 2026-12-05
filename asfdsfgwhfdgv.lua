@@ -4260,7 +4260,9 @@ local function mountPlayerESP()
     local function memoryGameTag(instance,tag)
         if not compatibleMemoryLayout() then return nil end
         if not instance or type(memory_read)~="function" then return nil end
-        -- Current Roblox component map: kind 12 is the NUL-separated tag string.
+        -- Roblox component map: the NUL-separated tag string is kind 12 on
+        -- older builds and kind 13 since early December 2026 (checked live:
+        -- kind 13 holds "Guardbreaks"/"MoveModule" on move objects).
         -- Matcha's string reader stops at NUL, so read every byte explicitly.
         local ok,result=pcall(function()
             local address=instance.Address
@@ -4273,25 +4275,28 @@ local function mountPlayerESP()
                 or last-first>16*64 or (last-first)%16~=0 then return nil end
             for entry=first,last-1,16 do
                 local kind=memory_read("int",entry+8)%65536
-                if kind==12 then
+                if kind==12 or kind==13 then
+                    -- check every candidate entry: a non-tag string entry in
+                    -- front of the tags must not end the search
                     local component=memory_read("uintptr_t",entry)
-                    if not number(component) or component<4096 then return nil end
-                    local length=memory_read("uintptr_t",component+0x10)
-                    local capacity=memory_read("uintptr_t",component+0x18)
-                    if not number(length) or not number(capacity) or length<0 or length>2048
-                        or capacity<length or capacity>4096 then return nil end
-                    local data=capacity>=16 and memory_read("uintptr_t",component) or component
-                    if not number(data) or data<4096 then return nil end
-                    local current={}
-                    for i=0,length-1 do
-                        local byte=memory_read("byte",data+i)
-                        if not number(byte) or byte<0 or byte>255 then return nil end
-                        if byte==0 then
+                    local length=number(component) and component>=4096 and memory_read("uintptr_t",component+0x10)
+                    local capacity=number(component) and component>=4096 and memory_read("uintptr_t",component+0x18)
+                    if number(length) and number(capacity) and length>=0 and length<=2048
+                        and capacity>=length and capacity<=4096 then
+                        local data=capacity>=16 and memory_read("uintptr_t",component) or component
+                        if number(data) and data>=4096 then
+                            local current={}
+                            for i=0,length-1 do
+                                local byte=memory_read("byte",data+i)
+                                if not number(byte) or byte<0 or byte>255 then break end
+                                if byte==0 then
+                                    if table.concat(current)==tag then return true end
+                                    current={}
+                                else current[#current+1]=string.char(byte) end
+                            end
                             if table.concat(current)==tag then return true end
-                            current={}
-                        else current[#current+1]=string.char(byte) end
+                        end
                     end
-                    return table.concat(current)==tag
                 end
             end
             return nil
