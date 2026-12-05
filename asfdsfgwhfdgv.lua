@@ -1535,7 +1535,7 @@ end})
 -- MikuACRunId changes, so turning the toggle off just changes the id.
 -- Pinned to an exact commit: GitHub caches /main for minutes, which served an
 -- old version (with the status bar) after updates.
-local MIKU_URL="https://raw.githubusercontent.com/7000000000000000a0-design/miku-autocircle/997f31d6ca92fd24308106c77b46cbc2b99cd871/miku_autocircle_matcha.lua"
+local MIKU_URL="https://raw.githubusercontent.com/7000000000000000a0-design/miku-autocircle/1100390ee05cd8188f954ed503f10916bc6fb51c/miku_autocircle_matcha.lua"
 local mikuEnv=(type(getgenv)=="function" and getgenv()) or _G
 stopAutoMiku=function()
     mikuEnv.MikuACRunId="stopped-by-menu"
@@ -1853,6 +1853,8 @@ end
 _G.ABATimingTick=function()
     if not alive then return end
     local now=tick and tick() or os.clock()
+    if _G.ABAOtherTimingsTick then pcall(_G.ABAOtherTimingsTick) end
+    if _G.MikuACTick then pcall(_G.MikuACTick) end -- Auto Miku (v18+), stops itself when off
     -- Luffy jump rope: run a rope step here too (at most every 4 ms), and
     -- watch for the rope's camera switch (every 10 ms) so its start time
     -- isn't noticed late while the Mode ESP is busy.
@@ -2680,6 +2682,7 @@ macrosTab:Keybind({Name="Uptilt",Default="X",Flag="yusuke_uptilt_key",Mode="Pres
     Callback=function() runUptiltMacro("Yusuke", function() return yusukeOn end) end})
 
 connection=connectFrame("Heartbeat",function()
+    _G.ABAMainTimingAt=tick and tick() or os.clock()
     pcall(updateMacroNotice)
     if not macroBusy and releaseMacroInputs then pcall(releaseMacroInputs) end
     if not alive then return end
@@ -2696,6 +2699,26 @@ connection=connectFrame("Heartbeat",function()
         lastError=tostring(otherError);print("[ABA Timings] "..lastError)
     end
 end)
+-- The same timing checks, for the quick check the Mode ESP already calls
+-- between its draws (_G.ABATimingTick): Matcha runs everything on one
+-- thread, so ESP work could hold the loop above up and Kokushibo, Black
+-- Flash / camera timings and Nanami's bar search would react late. Runs
+-- only when the loop above hasn't had a turn for a frame, so it never runs
+-- more often than normal. The ESP itself is unchanged. (_G: the main scope
+-- is at Luau's 200-local limit.)
+_G.ABAOtherTimingsTick=function()
+    if not alive or _G.ABAOtherTimingsBusy then return end
+    local now=tick and tick() or os.clock()
+    if now-(_G.ABAMainTimingAt or 0)<.016 then return end
+    _G.ABAMainTimingAt=now
+    _G.ABAOtherTimingsBusy=true
+    local inputOK,acceptsInput=pcall(macroInputAllowed)
+    if inputOK and acceptsInput then
+        pcall(update)
+        pcall(updateOtherTimings)
+    end
+    _G.ABAOtherTimingsBusy=false
+end
 -- Capture camera orientation once; use the runner's native projection for drawing.
 local rendererProjectionActive=false
 local function screenProjection(camera,nativeESP)
