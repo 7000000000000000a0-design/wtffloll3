@@ -1280,11 +1280,6 @@ local function runRopeSession(tplay,clock,waitFn)
             if ct==nil and hudEnabled()==nil and not jumpRopeActive() then break end
         end
         if now-started>7 then break end
-        -- pause the Mode ESP for the ~5 s minigame (the game hides its own
-        -- HUD and scripts the camera meanwhile), so its per-frame drawing
-        -- can't delay these presses. (_G: the main scope is at the
-        -- 200-local limit.)
-        _G.ABARopeBusyUntil=now+.3
         if cameraTimingSuspended then
             releaseRopeKey()
         else
@@ -1417,11 +1412,7 @@ local function startRopeWatcher()
         while ropeOn and alive do
             local now=clock()
             local ct=cameraTypeNow()
-            if ct==6 then
-                -- the quick check between ESP draws may have seen it first
-                local early=rope.earlySeen
-                scriptableAt=scriptableAt or ((early and early<=now and now-early<.5) and early or now)
-            else scriptableAt=nil end
+            if ct==6 then scriptableAt=scriptableAt or now else scriptableAt=nil end
             local hudOn=hudEnabled()
             if hudOn==false then hudOffAt=hudOffAt or now else hudOffAt=nil end
             -- the screen confirms it's the jump rope (other cutscenes also take
@@ -1808,17 +1799,8 @@ end
 -- touches bars update() is already tracking (one memory read each).
 -- (Stored in _G: the main scope is at Luau's 200-local limit.)
 _G.ABATimingTick=function()
-    if not alive then return end
+    if not enabled or not alive then return end
     local now=tick and tick() or os.clock()
-    -- Jump rope start: its timing is anchored to the camera switching to the
-    -- rope cutscene; catch that between ESP draws too (every 10 ms).
-    if ropeOn and not rope.active and now-(rope.earlyCheckAt or 0)>=.01 then
-        rope.earlyCheckAt=now
-        local ok,ct=pcall(cameraTypeNow)
-        if ok and ct==6 then rope.earlySeen=rope.earlySeen or now
-        elseif ok then rope.earlySeen=nil end
-    end
-    if not enabled then return end
     if now-(_G.ABANanamiTickAt or 0)<.002 then return end
     _G.ABANanamiTickAt=now
     for _,prompt in pairs(prompts) do
@@ -4601,7 +4583,6 @@ local function mountPlayerESP()
     local function pollCooldowns()
         local clock=tick and tick() or os.clock()
         if clock-lastCooldownPoll<.025 then return end
-        if (_G.ABARopeBusyUntil or 0)>clock then return end -- jump rope running
         lastCooldownPoll=clock
         if movesOn.Value and compatibleMemoryLayout() then
             local now=tick and tick() or os.clock()
@@ -5800,9 +5781,6 @@ local function mountPlayerESP()
                 for _,player in ipairs(list) do
                     if stopped or not alive then return end
                     if _G.ABATimingTick then pcall(_G.ABATimingTick) end
-                    while (_G.ABARopeBusyUntil or 0)>(tick and tick() or os.clock()) and not stopped and alive do
-                        task.wait(.05) -- Luffy jump rope running
-                    end
                     pcall(pollCooldowns)
                     local identity=playerKey(player)
                     if (identity~=me or selfOn.Value) and not isPlayerWhitelisted(player) then
@@ -6007,8 +5985,6 @@ local function mountPlayerESP()
     local sidebarLastError
     local function renderESP()
         if stopped or not alive then return end
-        -- Luffy jump rope running: skip drawing (last frame stays shown)
-        if (_G.ABARopeBusyUntil or 0)>(tick and tick() or os.clock()) then return end
         if _G.ABATimingTick then pcall(_G.ABATimingTick) end
         local sidebarOK,sidebarError=pcall(renderSidebar)
         if _G.ABATimingTick then pcall(_G.ABATimingTick) end
