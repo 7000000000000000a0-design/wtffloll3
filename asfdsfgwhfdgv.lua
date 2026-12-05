@@ -808,7 +808,7 @@ local function message(text)
         lastStatus=text
     end
 end
-tab:Toggle({Name="Auto Nanami", Default=false, Callback=function(on)
+tab:Toggle({Name="Auto Nanami", Default=false, Flag="timing_auto_nanami", Callback=function(on)
     enabled=on; prompts={}; clicked=false;armedUntil=0;lastKeys={};lastNanamiCharacter=nil
     message(on and "Waiting for your Nanami move..." or "Auto Nanami: OFF")
 end})
@@ -1483,7 +1483,7 @@ local kokuOn=false
 local koku
 resetKokushibo=function() koku={gui=nil,positions={},moved=false,stable=0,fired=false,maxGap=nil,changes=0,lastChange=nil,logged=false,result=nil,resultUntil=nil} end
 resetKokushibo()
-kokuTab:Toggle({Name="Auto Kokushibo",Default=false,Callback=function(on)
+kokuTab:Toggle({Name="Auto Kokushibo",Default=false,Flag="timing_auto_kokushibo",Callback=function(on)
     kokuOn=on;resetKokushibo()
 end})
 
@@ -1497,7 +1497,7 @@ local mikuEnv=(type(getgenv)=="function" and getgenv()) or _G
 stopAutoMiku=function()
     mikuEnv.MikuACRunId="stopped-by-menu"
 end
-kokuTab:Toggle({Name="Auto Miku",Default=false,Callback=function(on)
+kokuTab:Toggle({Name="Auto Miku",Default=false,Flag="timing_auto_miku",Callback=function(on)
     -- always stop any copy that's already running (it removes its own bar)
     stopAutoMiku()
     if not on then return end
@@ -1513,7 +1513,7 @@ kokuTab:Toggle({Name="Auto Miku",Default=false,Callback=function(on)
         if not ok then print("[Auto Miku] failed to load: "..tostring(err)) end
     end)
 end})
-kokuTab:Toggle({Name="Auto Jump Rope (Luffy G5)",Default=false,Callback=function(on)
+kokuTab:Toggle({Name="Auto Jump Rope (Luffy G5)",Default=false,Flag="timing_auto_jump_rope",Callback=function(on)
     ropeOn=on
     if not on then rope.active=false;releaseRopeKey() end
 end})
@@ -1947,7 +1947,7 @@ local function updateMacroNotice()
 end
 -- The master switch starts off on every load.
 local macroMasterSwitch=macrosTab:Toggle({
-    Name="Macros Enabled",Default=false,
+    Name="Macros Enabled",Default=false,Flag="macros_enabled",
     Callback=function(on) macrosOn=on end,
 })
 macrosOn=macroMasterSwitch.Value==true
@@ -2701,7 +2701,7 @@ end
 end
 
 macrosTab:Section("Aizen Macros")
-aizenToggle=macrosTab:Toggle({Name="Use Aizen Macro",Default=false,Callback=function(on)
+aizenToggle=macrosTab:Toggle({Name="Use Aizen Macro",Default=false,Flag="macro_use_aizen",Callback=function(on)
     aizenOn=on
     if on and yusukeOn then
         yusukeOn=false
@@ -2749,7 +2749,7 @@ end
 
 
 macrosTab:Section("Gojo Macros")
-gojoToggle=macrosTab:Toggle({Name="Use Gojo Macros",Default=false,Callback=function(on)
+gojoToggle=macrosTab:Toggle({Name="Use Gojo Macros",Default=false,Flag="macro_use_gojo",Callback=function(on)
     gojoOn=on
     if on and yusukeOn then
         yusukeOn=false
@@ -2802,7 +2802,7 @@ end
 
 
 macrosTab:Section("DIO Macros")
-dioToggle=macrosTab:Toggle({Name="Use DIO Macros",Default=false,Callback=function(on)
+dioToggle=macrosTab:Toggle({Name="Use DIO Macros",Default=false,Flag="macro_use_dio",Callback=function(on)
     dioOn=on
     if on and yusukeOn then
         yusukeOn=false
@@ -2847,7 +2847,7 @@ macrosTab:Keybind({Name="Uptilt",Default="X",Flag="dio_uptilt_key",Mode="Press",
     Callback=function() runUptiltMacro("DIO", function() return dioOn end) end})
 
 macrosTab:Section("Yusuke Macros")
-yusukeToggle=macrosTab:Toggle({Name="Use Yusuke Macros",Default=false,Callback=function(on)
+yusukeToggle=macrosTab:Toggle({Name="Use Yusuke Macros",Default=false,Flag="macro_use_yusuke",Callback=function(on)
     yusukeOn=on
     if on then
         aizenToggle:Set(false)
@@ -3592,7 +3592,7 @@ local function mountHeadRide()
         controls[id] = tab:Dropdown({Name = name, Options = options, Default = options[default + 1], Flag = id})
     end
 
-    controls.ride_on = tab:Toggle({Name = "Enabled", Default = false})
+    controls.ride_on = tab:Toggle({Name = "Enabled", Default = false, Flag = "ride_on"})
     local rideToggleKey
     rideToggleKey=tab:Keybind({
         Name = "Toggle Head Ride", Default = "F8", Mode = "Press", Flag = "ride_toggle_key",
@@ -5982,6 +5982,172 @@ local function mountMahoragaCounter()
     end
 end
 destroyMahoragaCounter = mountMahoragaCounter()
+
+-- Configs (Settings tab): save every setting under a name, load it later,
+-- and optionally load one automatically when the menu starts. Toggles start
+-- off on their own; a config is how you bring your setup back.
+do
+    local folder="hahahahahaha/configs"
+    local indexFile,autoFile=folder.."/index.txt",folder.."/autoload.txt"
+    local settings=window.SettingsTab
+    local function fileOk() return type(writefile)=="function" and type(readfile)=="function" end
+    local function readText(path)
+        local ok,body=pcall(readfile,path)
+        if ok and type(body)=="string" then return body end
+    end
+    local function cleanName(s)
+        s=tostring(s or ""):gsub("[^%w%-_ ]",""):gsub("^%s+",""):gsub("%s+$","")
+        return s:sub(1,40)
+    end
+    local function names()
+        local list,seen={},{}
+        for line in tostring(readText(indexFile) or ""):gmatch("[^\r\n]+") do
+            local n=cleanName(line)
+            if n~="" and not seen[n] then seen[n]=true;list[#list+1]=n end
+        end
+        return list
+    end
+    local function writeNames(list)
+        pcall(makefolder,"hahahahahaha");pcall(makefolder,folder)
+        pcall(writefile,indexFile,table.concat(list,"\n"))
+    end
+    local function encode(v)
+        local t=type(v)
+        if t=="boolean" or t=="number" then return tostring(v) end
+        if t=="string" then
+            return '"'..v:gsub('[%c"\\]',function(ch)
+                return ({['"']='\\"',["\\"]="\\\\",["\n"]="\\n",["\t"]="\\t",["\r"]="\\r"})[ch] or ""
+            end)..'"'
+        end
+        if t=="table" then
+            local parts={}
+            if #v>0 or next(v)==nil then
+                for _,item in ipairs(v) do parts[#parts+1]=encode(item) end
+                return "["..table.concat(parts,",").."]"
+            end
+            for k,item in pairs(v) do parts[#parts+1]=encode(tostring(k))..":"..encode(item) end
+            return "{"..table.concat(parts,",").."}"
+        end
+        return "null"
+    end
+    local function skipFlag(flag) return tostring(flag):sub(1,17)=="player_whitelist_" end
+    local function snapshot()
+        local data={}
+        for flag,el in pairs(window.Flags or {}) do
+            if not skipFlag(flag) then
+                local v=el.Value
+                if el.Kind=="Keybind" then v={key=v or "None"}
+                elseif el.Kind=="Colorpicker" then
+                    local ok,c=pcall(function() return {color={v.R,v.G,v.B}} end)
+                    v=ok and c or nil
+                end
+                if v~=nil then data[flag]=v end
+            end
+        end
+        return data
+    end
+    local function apply(data)
+        local toggles={}
+        local count=0
+        for flag,v in pairs(data) do
+            local el=window.Flags and window.Flags[flag]
+            if el and not skipFlag(flag) then
+                if el.Kind=="Toggle" then toggles[#toggles+1]={el,v==true}
+                else
+                    if el.Kind=="Keybind" and type(v)=="table" then v=v.key~="None" and v.key or nil
+                    elseif el.Kind=="Colorpicker" and type(v)=="table" and type(v.color)=="table" then
+                        v=Color3.new(tonumber(v.color[1]) or 0,tonumber(v.color[2]) or 0,tonumber(v.color[3]) or 0)
+                    end
+                    if pcall(function() el:Set(v) end) then count=count+1 end
+                end
+            end
+        end
+        -- settings first, then switch features on with them in place
+        for _,pair in ipairs(toggles) do
+            if pcall(function() pair[1]:Set(pair[2]) end) then count=count+1 end
+        end
+        return count
+    end
+    local function notify(title,text)
+        pcall(function() window:Notify({Title=title,Content=text}) end)
+    end
+    local function loadConfig(name)
+        local body=readText(folder.."/"..name..".json")
+        if not body then return nil,"not found" end
+        local ok,data=pcall(function() return game:GetService("HttpService"):JSONDecode(body) end)
+        if not ok or type(data)~="table" then return nil,"file is damaged" end
+        return apply(data)
+    end
+    if settings and fileOk() then
+        local list=names()
+        local auto=cleanName(readText(autoFile) or "")
+        if auto~="" and not table.find(list,auto) then auto="" end
+        settings:Section("Configs")
+        local nameBox=settings:Textbox({Name="Config name",Placeholder="type a name, then Save"})
+        local picker,autoPicker
+        local function refresh(select)
+            list=names()
+            local options=#list>0 and list or {"None"}
+            pcall(function() picker:Refresh(options,true);picker:Set(select or options[1]) end)
+            local autoOptions={"None"}
+            for _,n in ipairs(list) do autoOptions[#autoOptions+1]=n end
+            pcall(function()
+                local current=autoPicker.Value
+                autoPicker:Refresh(autoOptions,true)
+                if not table.find(autoOptions,current) then autoPicker:Set("None") end
+            end)
+        end
+        settings:Button({Name="Save config",Callback=function()
+            local name=cleanName(nameBox.Value)
+            if name=="" then name=cleanName(picker and picker.Value) end
+            if name=="" or name=="None" then notify("Config","Type a name for the config first.");return end
+            pcall(makefolder,"hahahahahaha");pcall(makefolder,folder)
+            local ok=pcall(writefile,folder.."/"..name..".json",encode(snapshot()))
+            if not ok then notify("Config","Could not write the file.");return end
+            local current=names()
+            if not table.find(current,name) then current[#current+1]=name;writeNames(current) end
+            refresh(name)
+            notify("Config saved",name)
+        end})
+        picker=settings:Dropdown({Name="Saved configs",Options=#list>0 and list or {"None"},Default=list[1] or "None"})
+        settings:Button({Name="Load selected config",Callback=function()
+            local name=cleanName(picker.Value)
+            if name=="" or name=="None" then notify("Config","No config selected.");return end
+            local count,err=loadConfig(name)
+            notify("Config",count and ("Loaded "..name.." ("..count.." settings)") or ("Could not load "..name..": "..tostring(err)))
+        end})
+        settings:Button({Name="Delete selected config",Callback=function()
+            local name=cleanName(picker.Value)
+            if name=="" or name=="None" then return end
+            pcall(function() if delfile then delfile(folder.."/"..name..".json") end end)
+            local current=names()
+            for i=#current,1,-1 do if current[i]==name then table.remove(current,i) end end
+            writeNames(current)
+            if cleanName(readText(autoFile) or "")==name then pcall(writefile,autoFile,"") end
+            refresh()
+            notify("Config deleted",name)
+        end})
+        local autoOptions={"None"}
+        for _,n in ipairs(list) do autoOptions[#autoOptions+1]=n end
+        autoPicker=settings:Dropdown({Name="Load on start",Options=autoOptions,Default=auto~="" and auto or "None",
+            Callback=function(v)
+                v=cleanName(v)
+                pcall(makefolder,"hahahahahaha");pcall(makefolder,folder)
+                pcall(writefile,autoFile,(v=="None") and "" or v)
+            end})
+        -- the dropdown's own saved value must not override the file
+        pcall(function() autoPicker:Set(auto~="" and auto or "None",true) end)
+        if auto~="" then
+            local delayFn=task and task.delay
+            local function run()
+                if not alive then return end
+                local count=loadConfig(auto)
+                if count then notify("Config","Loaded "..auto.." on start") end
+            end
+            if type(delayFn)=="function" then delayFn(.5,run) else pcall(run) end
+        end
+    end
+end
 
 
 print("[hahahahahaha] Loaded. Open Timings for Nanami, Camera Timings, Kokushibo and Miku, or Head Ride for Head Ride controls. Right Shift shows/hides the menu.")
