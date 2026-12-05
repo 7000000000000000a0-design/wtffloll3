@@ -4298,6 +4298,92 @@ local function mountPlayerESP()
         state.displaySeconds=seconds;state.displayRevision=state.revision
         return seconds
     end
+    -- ABA's COOLDOWN meter (checked live): set to 1 when a move ends, +1
+    -- every length/20 s, 20 = ready. A dedicated countdown for it: every
+    -- step is kept with the window it happened in (previous read .. this
+    -- read) and the windows are intersected for the end time; the step
+    -- length comes from the learned length, or is measured from the steps
+    -- themselves. A single stray "ready"/missed read never interrupts it.
+    local function stepCountdown(state,cd,source,now,learned)
+        local t=state.stepTrack
+        if not t then t={active=false};state.stepTrack=t end
+        local direct=source=="component attribute" or source=="attribute" or source=="value"
+            or source=="attribute fallback" or source=="ready default"
+        if not direct or not number(cd) then return t.active and t or nil end
+        local v=math.floor(cd+.5)
+        if math.abs(cd-v)>.001 then t.active=false;return nil end
+        if v>=20 then
+            if t.active then
+                -- a lone "ready" mid-cooldown is a misread: end only when the
+                -- countdown is nearly done, or after 3 ready reads over 0.25 s
+                t.readyReads=(t.readyReads or 0)+1
+                t.readyAt=t.readyAt or now
+                if (t.shownEnd and t.shownEnd-now<.4) or (t.readyReads>=3 and now-t.readyAt>=.25) then
+                    t.active=false;t.endedAt=now
+                end
+            end
+            -- only a read that returned a number is a timing point; "ready"
+            -- because the value was missing tells us nothing about when
+            if source~="ready default" then t.lastRead=now end
+            return t.active and t or nil
+        end
+        local previousRead=t.lastRead
+        t.lastRead=now
+        local recent=previousRead and now-previousRead<.6 and previousRead or now-.6
+        t.readyReads=nil;t.readyAt=nil
+        if not t.active and t.endedAt and now-t.endedAt<1.5 and t.v and v>=t.v then
+            t.active=true -- the "ready" was a misread: carry on
+        end
+        if not t.active or v<(t.v or 0) then
+            t.active=true;t.steps={};t.v=nil;t.shownEnd=nil;t.firstSeen=now
+            if v<=1 then t.steps[1]={v=v,lo=recent,hi=now} end
+            t.v=v
+        elseif v>t.v then
+            t.steps[#t.steps+1]={v=v,lo=recent,hi=now}
+            while #t.steps>24 do table.remove(t.steps,1) end
+            t.v=v
+        end
+        local steps=t.steps
+        -- the newest run of one-at-a-time steps (a quick refill skips values)
+        local first=#steps
+        while first>1 and steps[first].v-steps[first-1].v==1 do first=first-1 end
+        local step=learned and learned/20 or nil
+        if #steps-first>=1 then
+            -- the step times these reads allow; a stored length inside that
+            -- range is kept, one outside it is pulled to the nearest edge
+            local a,b=steps[first],steps[#steps]
+            local dv=b.v-a.v
+            local low=math.max(.01,(b.lo-a.hi)/dv)
+            local high=(b.hi-a.lo)/dv
+            if high>=low then
+                if step then step=math.min(math.max(step,low),high)
+                elseif dv>=2 then step=(low+high)/2 end
+            end
+        end
+        t.step=step
+        if not step then t.shownEnd=nil;return t end
+        local endAt
+        if #steps>0 then
+            -- intersect the windows, newest first; stop at one that
+            -- contradicts the newer ones (a misread)
+            local low,high=-math.huge,math.huge
+            for i=#steps,first,-1 do
+                local st=steps[i]
+                local nextLow=math.max(low,st.lo+(20-st.v)*step)
+                local nextHigh=math.min(high,st.hi+(20-st.v)*step)
+                if nextLow>nextHigh then break end
+                low,high=nextLow,nextHigh
+            end
+            endAt=(low+high)/2
+        else
+            -- first seen part-way through a step: it began up to a step ago
+            endAt=t.firstSeen+(20-v-.5)*step
+        end
+        -- steady countdown: small corrections ease in, real changes snap
+        if not t.shownEnd or math.abs(endAt-t.shownEnd)>1 then t.shownEnd=endAt
+        else t.shownEnd=t.shownEnd+(endAt-t.shownEnd)*.35 end
+        return t
+    end
     local guardbreakKeys={"Guardbreak","GuardBreak","Guardbreaks","GuardBreaks",
         "GUARDBREAK","GUARDBREAKS","GuardBreakMove","CanGuardBreak","BreaksGuard","BlockBreak","Blockbreak","GB"}
     local function guardbreakBoolean(value)
@@ -4686,10 +4772,28 @@ local function mountPlayerESP()
                 local moveName
                 pcall(function() moveName=move.moveObject and tostring(move.moveObject.Name) end)
                 local durationKey=charName and moveName and (tostring(charName).."|"..moveName) or nil
+                local rawCd,rawSource=move.cd,move.source
                 move.cd,move.source=trackCooldown(record.cooldowns,tostring(move.instance),move.cd,move.source,now,durationKey)
+                local stateForMove=record.cooldowns[tostring(move.instance)]
+                if stateForMove then
+                    local learned=durationKey and learnedDurations[durationKey] or nil
+                    move.stepTrack=stepCountdown(stateForMove,rawCd,rawSource,now,learned)
+                end
             end
             local history=record and record.cooldowns[tostring(move.instance)]
-            if number(move.cd) and move.cd<20 and history and number(history.endsAt) then
+            local steps=move.stepTrack
+            if steps and steps.active then
+                -- the card recomputes these every frame from the end time
+                if steps.shownEnd and steps.step then
+                    move.stepEndsAt,move.stepLength=steps.shownEnd,steps.step
+                    move.cooldownEndsAt=steps.shownEnd
+                    move.cd=math.max(0,math.min(19.999,20-(steps.shownEnd-now)/steps.step))
+                    move.cooldownSeconds=math.max(1,math.ceil(steps.shownEnd-now-.000001))
+                    move.cooldownFreshUntil=now+3
+                else
+                    move.cd=math.min(19.999,number(move.cd) and move.cd or steps.v or 0)
+                end
+            elseif number(move.cd) and move.cd<20 and history and number(history.endsAt) then
                 move.cooldownEndsAt=history.endsAt
                 move.cooldownSeconds=cooldownSeconds(history,now)
                 move.cooldownFreshUntil=(history.seen or now)+.5
@@ -4954,6 +5058,12 @@ local function mountPlayerESP()
     local function moveBox(record,index,move,x,y,w,h,now)
         local key="moveBox"..index
         local value=move.cd
+        -- step-meter countdown: recompute from the end time on every frame,
+        -- so the fill drains smoothly instead of jumping per read
+        if number(move.stepEndsAt) and number(move.stepLength) and move.stepLength>0 and number(now) then
+            value=math.max(0,math.min(20,20-(move.stepEndsAt-now)/move.stepLength))
+            if move.stepEndsAt-now>.05 then value=math.min(value,19.999) end
+        end
         local known=number(value)
         local ready=known and value>=20
         local tint=move.guardbreak==true and Color3.fromRGB(0,110,255) or Color3.fromRGB(250,0,0)
