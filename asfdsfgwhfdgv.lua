@@ -4924,6 +4924,22 @@ local function mountPlayerESP()
         if hud~=nil then return hud end
         return tagged
     end
+    -- Let every other feature run while the ESP reads players. Matcha runs
+    -- the whole script on one thread and the full move scan reads a player
+    -- in one ~0.3 s chunk, which held up Kokushibo, Black Flash, Miku and
+    -- the jump rope (seen in the cooldown logs). Inside the ESP's own data
+    -- loop the scan now pauses for a moment every 4 ms. (Not when called
+    -- while drawing - that code must not pause.)
+    local scanCanYield,lastScanYield=false,0
+    local function scanYield()
+        -- only the ESP data loop's own thread may pause here
+        if not scanCanYield or coroutine.running()~=scanCanYield then return end
+        local t=tick and tick() or os.clock()
+        if t-lastScanYield>=.004 then
+            task.wait()
+            lastScanYield=tick and tick() or os.clock()
+        end
+    end
     local function readMoves(player,character,record,now)
         local moves,seen={},{}
         refreshGuardbreakTags(now)
@@ -4937,6 +4953,7 @@ local function mountPlayerESP()
             if not success then return end
             for _,move in ipairs(children) do
                 pcall(pollCooldowns)
+                scanYield()
                 local config=child(move,".Config")
                 local identity=characterKey(move)
                 if config and move.ClassName=="Configuration" and not seen[identity] then
@@ -4996,6 +5013,7 @@ local function mountPlayerESP()
         end
         for _,move in ipairs(moves) do
             pcall(pollCooldowns)
+            scanYield()
             -- Resolve again after inferred slots are assigned, so the correct
             -- HUD variant/InfoTag also works for moves lacking Slot markers.
             if move.moveObject then
@@ -5641,6 +5659,7 @@ local function mountPlayerESP()
         if not espView.spectating and okDistance and number(distance) and distance>range.Value then hide(record);return end
         if now>=record.nextRead then
             pcall(pollCooldowns)
+            scanYield()
             if modeOn.Value then
                 local success,value=pcall(readMode,player,character)
                 if success and number(value) then
@@ -5769,7 +5788,9 @@ local function mountPlayerESP()
                         local record=records[identity]
                         if not record then record={drawings={},nextRead=0,moves={}};records[identity]=record end
                         local now=tick and tick() or os.clock()
+                        scanCanYield=coroutine.running();lastScanYield=tick and tick() or os.clock()
                         local success,sample=pcall(preparePlayer,player,record,now)
+                        scanCanYield=false
                         if success then preparedPlayers[identity]=sample
                         else preparedPlayers[identity]=nil;reportPlayerError(record,player,sample) end
                     end
