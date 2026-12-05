@@ -4413,6 +4413,15 @@ local function mountPlayerESP()
         if not direct or not number(cd) then return t.active and t or nil end
         local v=math.floor(cd+.5)
         if math.abs(cd-v)>.001 then t.active=false;return nil end
+        -- Two readers feed this (the fast reader and the slow full scan,
+        -- which hands the fast reader turns mid-scan): a read taken before
+        -- the newest one already used is stale - ignore it. Seen in a log:
+        -- the scan reported 13 after the fast reader had seen 14, which
+        -- looked like a new cooldown and threw away every measured step.
+        if t.lastRead and now<t.lastRead then return t.active and t or nil end
+        if t.active and t.v and v<20 and v<t.v and v>2 and t.v-v<=3 then
+            return t -- a lagging value, not a new cooldown (those restart at 1)
+        end
         if v>=20 then
             if t.active then
                 -- a lone "ready" mid-cooldown is a misread: end only when the
@@ -4519,6 +4528,10 @@ local function mountPlayerESP()
             local measured=median(slopes)
             if measured and measured>0 then
                 if not learnedStep then step=measured
+                -- some moves have two cooldown lengths (Bisecting Slash: 9.0 s
+                -- or 17.8 s, both seen in one log): a clearly different pace
+                -- takes over after 2 steps, a smaller difference after 3 / 6
+                elseif math.abs(measured-learnedStep)/learnedStep>.45 then step=measured
                 elseif #pts>=3 and math.abs(measured-learnedStep)/learnedStep>.3 then step=measured
                 elseif #pts>=6 and math.abs(measured-learnedStep)/learnedStep>.12 then step=measured end
                 if #pts>=8 then t.precise=measured end
