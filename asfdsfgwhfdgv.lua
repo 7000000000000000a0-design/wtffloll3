@@ -4323,6 +4323,88 @@ local function mountPlayerESP()
     -- read) and the windows are intersected for the end time; the step
     -- length comes from the learned length, or is measured from the steps
     -- themselves. A single stray "ready"/missed read never interrupts it.
+    -- Fast COOLDOWN read for the fast reader. Walking a move's component
+    -- map takes ~20 memory reads; this remembers where the value sits
+    -- (attribute component, attribute array, slot) and checks that with 3-4
+    -- reads, re-walking whenever anything moved and at least every 0.5 s.
+    -- Same layout as componentCooldown above.
+    local function locateCooldownSlot(move)
+        local address=move.Address
+        if not number(address) or address<4096 then return nil end
+        local map=memory_read("uintptr_t",address+0x38)
+        if not number(map) or map<4096 then return nil end
+        local first,last=memory_read("uintptr_t",map),memory_read("uintptr_t",map+8)
+        if not number(first) or not number(last) or first<4096 or last<first
+            or (last-first)%16~=0 or last-first>16*64 then return nil end
+        for entry=first,last-1,16 do
+            local rawKind=memory_read("int",entry+8)
+            if number(rawKind) and rawKind%65536==9 then
+                local component=memory_read("uintptr_t",entry)
+                if not number(component) or component<4096 then return nil end
+                local layout=memory_read("int",component)
+                local count,data=1,memory_read("uintptr_t",component+8)
+                if layout==1 then
+                    count=memory_read("int",component+8)
+                    local capacity=memory_read("int",component+12)
+                    if not number(count) or not number(capacity) or count<0 or count>128 or capacity<count or capacity>512 then return nil end
+                    data=memory_read("uintptr_t",component+0x18)
+                elseif layout~=0 then return nil end
+                if not number(data) or data<4096 then return nil end
+                local slot={component=component,layout=layout,data=data,count=count}
+                for index=0,count-1 do
+                    local attribute=data+index*0x58
+                    local key=memory_read("uintptr_t",attribute)
+                    if not number(key) or key<4096 then return nil end
+                    if memory_read("int",key+0x10)==8 then
+                        local capacity=memory_read("int",key+0x18)
+                        if number(capacity) and capacity>=8 and capacity<=256 then
+                            local text=key
+                            if capacity>=16 then text=memory_read("uintptr_t",key) end
+                            if number(text) and text>=4096 and memory_read("string",text)=="COOLDOWN" then
+                                slot.attr,slot.key=attribute,key
+                                return slot
+                            end
+                        end
+                    end
+                end
+                return slot -- attributes, but no COOLDOWN: the move is ready
+            end
+        end
+        return {map=map,first=first,last=last} -- no attributes at all: ready
+    end
+    -- returns ok, value (value nil = no COOLDOWN attribute = ready)
+    local function fastCooldown(entry,now)
+        local slot=entry.slot
+        if slot and now<(slot.checkUntil or 0) then
+            local ok,valid,value=pcall(function()
+                if slot.map then
+                    return memory_read("uintptr_t",slot.map)==slot.first
+                        and memory_read("uintptr_t",slot.map+8)==slot.last,nil
+                end
+                local count,data
+                if slot.layout==1 then
+                    count=memory_read("int",slot.component+8)
+                    data=memory_read("uintptr_t",slot.component+0x18)
+                else count,data=1,memory_read("uintptr_t",slot.component+8) end
+                if count~=slot.count or data~=slot.data then return false end
+                if not slot.attr then return true,nil end
+                if memory_read("uintptr_t",slot.attr)~=slot.key then return false end
+                return true,memory_read("double",slot.attr+0x18)
+            end)
+            if ok and valid then
+                if value==nil or (number(value) and value>=0 and value<=20) then return true,value end
+            end
+        end
+        local ok,found=pcall(locateCooldownSlot,entry.move)
+        if not ok or not found then entry.slot=nil;return false end
+        found.checkUntil=now+.5
+        entry.slot=found
+        if not found.attr then return true,nil end
+        local readOk,value=pcall(memory_read,"double",found.attr+0x18)
+        if readOk and number(value) and value>=0 and value<=20 then return true,value end
+        entry.slot=nil
+        return false
+    end
     local function stepCountdown(state,cd,source,now,learned)
         local t=state.stepTrack
         if not t then t={active=false};state.stepTrack=t end
@@ -4847,7 +4929,10 @@ local function mountPlayerESP()
                     if tracker then tracker.durationKey=durationKey end
                     move.liveTrack=tracker
                     record.cooldownPoll=record.cooldownPoll or {}
-                    record.cooldownPoll[tostring(move.instance)]={move=move.moveObject,durationKey=durationKey,seen=now}
+                    local pollKey=tostring(move.instance)
+                    local entry=record.cooldownPoll[pollKey]
+                    if not entry then entry={};record.cooldownPoll[pollKey]=entry end
+                    entry.move,entry.durationKey,entry.seen=move.moveObject,durationKey,now
                     -- Debug log, on demand: getgenv().ABACooldownDebug=true in
                     -- Matcha records every read for 90 s to
                     -- aba-cooldown-debug.txt (only while a move is cooling down).
@@ -5574,7 +5659,10 @@ local function mountPlayerESP()
                         dbg.nextStatus=t+2
                         local tracked=0
                         for _ in pairs(records) do tracked=tracked+1 end
-                        dbg.lines[#dbg.lines+1]=string.format("%.3f\tSTATUS\tplayers=%d tracked=%d movecards=%s",t,#list,tracked,tostring(movesOn.Value))
+                        local loops=_G.ABAFastLoops or 0
+                        local rate=dbg.lastLoopsAt and (loops-(dbg.lastLoops or 0))/math.max(.001,t-dbg.lastLoopsAt) or 0
+                        dbg.lastLoops,dbg.lastLoopsAt=loops,t
+                        dbg.lines[#dbg.lines+1]=string.format("%.3f\tSTATUS\tplayers=%d tracked=%d movecards=%s fastreads/s=%.1f",t,#list,tracked,tostring(movesOn.Value),rate)
                         pcall(writefile,"aba-cooldown-debug.txt",table.concat(dbg.lines,"\n"))
                         if t-dbg.started>90 then _G.ABACooldownDebug=nil;print("[Mode ESP] cooldown debug log done") end
                     end
@@ -5869,6 +5957,7 @@ local function mountPlayerESP()
         while not stopped and alive do
             if movesOn.Value and compatibleMemoryLayout() then
                 local now=tick and tick() or os.clock()
+                _G.ABAFastLoops=(_G.ABAFastLoops or 0)+1
                 for _,record in pairs(records) do
                     local poll,cooldowns=record.cooldownPoll,record.cooldowns
                     if poll and cooldowns then
@@ -5876,7 +5965,7 @@ local function mountPlayerESP()
                             local state=cooldowns[key]
                             if not state or now-entry.seen>3 then poll[key]=nil
                             else
-                                local ok,cd=pcall(componentCooldown,entry.move)
+                                local ok,cd=fastCooldown(entry,now)
                                 if ok then
                                     local source="component attribute"
                                     if cd==nil then cd,source=20,"ready default" end
