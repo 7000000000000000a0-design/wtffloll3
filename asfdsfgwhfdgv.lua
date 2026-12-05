@@ -4435,18 +4435,20 @@ local function mountPlayerESP()
                         local length=t.precise*20
                         local old=learnedDurations[t.durationKey]
                         -- a very different length must show up in two
-                        -- cooldowns in a row before it replaces the saved one
-                        local pendingDurations=_G.ABAPendingDurations or {}
-                        _G.ABAPendingDurations=pendingDurations
+                        -- cooldowns in a row before it replaces the saved
+                        -- one. The first sighting is saved in the same file
+                        -- ("<move>:pending"), so it survives reloading the
+                        -- script (kept in memory, it never got confirmed).
+                        local pendingKey=t.durationKey..":pending"
                         local accept=true
                         if old and math.abs(length-old)/old<.04 then
-                            length=old*.5+length*.5;pendingDurations[t.durationKey]=nil
+                            length=old*.5+length*.5;learnedDurations[pendingKey]=nil
                         elseif old and math.abs(length-old)/old>.15 then
-                            local pending=pendingDurations[t.durationKey]
+                            local pending=learnedDurations[pendingKey]
                             if pending and math.abs(length-pending)/pending<.08 then
-                                length=(length+pending)/2;pendingDurations[t.durationKey]=nil
+                                length=(length+pending)/2;learnedDurations[pendingKey]=nil
                             else
-                                pendingDurations[t.durationKey]=length;accept=false
+                                learnedDurations[pendingKey]=length;accept=false;durationsDirty=true
                             end
                         end
                         if accept and length>=1 and length<=300 then
