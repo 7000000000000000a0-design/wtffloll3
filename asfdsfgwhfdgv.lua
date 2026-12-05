@@ -6104,7 +6104,10 @@ xpcall(function() -- own function: the main scope is at Luau's 200-local limit
                 for _,item in ipairs(v) do parts[#parts+1]=encode(item) end
                 return "["..table.concat(parts,",").."]"
             end
-            for k,item in pairs(v) do parts[#parts+1]=encode(tostring(k))..":"..encode(item) end
+            local keys={}
+            for k in pairs(v) do keys[#keys+1]=tostring(k) end
+            table.sort(keys)
+            for _,k in ipairs(keys) do parts[#parts+1]=encode(k)..":"..encode(v[k]) end
             return "{"..table.concat(parts,",").."}"
         end
         return "null"
@@ -6208,22 +6211,59 @@ xpcall(function() -- own function: the main scope is at Luau's 200-local limit
         end})
         local autoOptions={"None"}
         for _,n in ipairs(list) do autoOptions[#autoOptions+1]=n end
-        autoPicker=settings:Dropdown({Name="Load on start",Options=autoOptions,Default=auto~="" and auto or "None",
+        -- The "Load on start" config is your live setup: it loads when the
+        -- script starts, and every change you make is saved into it
+        -- automatically, so next time you get exactly what you left.
+        local autoReady,lastBody=false,nil
+        local function activeName()
+            local v=cleanName(autoPicker and autoPicker.Value)
+            if v=="" or v=="None" then return nil end
+            return v
+        end
+        autoPicker=settings:Dropdown({Name="Load on start (auto-saves)",Options=autoOptions,Default=auto~="" and auto or "None",
             Callback=function(v)
                 v=cleanName(v)
                 pcall(makefolder,"hahahahahaha");pcall(makefolder,folder)
                 pcall(writefile,autoFile,(v=="None") and "" or v)
+                if v~="" and v~="None" then
+                    -- picking it = use it now (and keep it saved from here on)
+                    autoReady=false
+                    local count=loadConfig(v)
+                    lastBody=encode(snapshot());autoReady=true
+                    notify("Config",count and ("Using "..v..": loads on start and saves your changes") or ("Could not load "..v))
+                end
             end})
         -- the dropdown's own saved value must not override the file
         pcall(function() autoPicker:Set(auto~="" and auto or "None",true) end)
-        if auto~="" then
-            local delayFn=task and task.delay
-            local function run()
-                if not alive then return end
+        local function startup()
+            if not alive then return end
+            if auto~="" then
                 local count=loadConfig(auto)
-                if count then notify("Config","Loaded "..auto.." on start") end
+                if count then notify("Config","Loaded "..auto.." ("..count.." settings)")
+                else notify("Config","Could not load "..auto) end
             end
-            if type(delayFn)=="function" then delayFn(.5,run) else pcall(run) end
+            lastBody=encode(snapshot())
+            autoReady=true
+        end
+        local delayFn=task and task.delay
+        if type(delayFn)=="function" then delayFn(.5,startup) else pcall(startup) end
+        -- auto-save: write the active config whenever a setting changes
+        local spawnFn=task and task.spawn
+        local waitFn=task and task.wait
+        if type(spawnFn)=="function" and type(waitFn)=="function" then
+            spawnFn(function()
+                while alive do
+                    waitFn(1.5)
+                    local name=activeName()
+                    if autoReady and name then
+                        local ok,body=pcall(function() return encode(snapshot()) end)
+                        if ok and body~=lastBody then
+                            pcall(makefolder,"hahahahahaha");pcall(makefolder,folder)
+                            if pcall(writefile,folder.."/"..name..".json",body) then lastBody=body end
+                        end
+                    end
+                end
+            end)
         end
     end
 end,function(e) print("[hahahahahaha] Configs unavailable: "..tostring(e)) end)
