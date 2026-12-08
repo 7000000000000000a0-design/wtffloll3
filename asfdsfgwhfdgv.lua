@@ -3796,9 +3796,10 @@ local function mountPlayerESP()
             local first,last=memory_read("uintptr_t",map),memory_read("uintptr_t",map+8)
             if not number(first) or not number(last) or first<4096 or last<first
                 or (last-first)%16~=0 or last-first>16*64 then return nil end
-            -- Roblox renumbers component kinds when it adds new ones (tags went
-            -- 12 -> 13 in early December; on 8 Dec attributes stopped being
-            -- found as kind 9). So find the attribute block by what it holds:
+            -- The kind numbers aren't fixed: tags went 12 -> 13 in early
+            -- December, and on 8 Dec attributes weren't kind 9 any more on the
+            -- same Roblox build (version-a6be0dc9d0dd480e), so they can change
+            -- between sessions. So find the attribute block by what it holds:
             -- any component that parses as an attribute block AND contains
             -- this exact attribute name. The kind that matched is remembered.
             local function readComponent(entry)
@@ -4683,9 +4684,13 @@ local function mountPlayerESP()
         local first,last=memory_read("uintptr_t",map),memory_read("uintptr_t",map+8)
         if not number(first) or not number(last) or first<4096 or last<first
             or (last-first)%16~=0 or last-first>16*64 then return nil end
+        -- the attribute block's kind number isn't fixed: use the one
+        -- componentCooldown found by name (it runs first, in the layout check)
+        local kinds=_G.ABAComponentKinds
+        local attrKind=kinds and kinds.attr or 9
         for entry=first,last-1,16 do
             local rawKind=memory_read("int",entry+8)
-            if number(rawKind) and rawKind%65536==9 then
+            if number(rawKind) and rawKind%65536==attrKind then
                 local component=memory_read("uintptr_t",entry)
                 if not number(component) or component<4096 then return nil end
                 local layout=memory_read("int",component)
