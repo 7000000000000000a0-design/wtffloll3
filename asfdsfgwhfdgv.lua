@@ -1831,7 +1831,20 @@ local function updateOtherTimings()
     if not alive or macroBusy or whitelistBlocksInput() then suspendCameraTimings();return end
     cameraTimingSuspended=false
     local now=tick and tick() or os.clock()
-    if cameraTimingsOn then
+    -- While another timing is in progress (your jump rope, a Nanami ratio
+    -- bar, Kokushibo's eyes) the camera timings stand down: no FOV reads or
+    -- camera scans to slow the other timing's checks, and no Black Flash /
+    -- GT click from a cutscene zoom that could land on top of it (a stray
+    -- left click on a Nanami bar is an instant fail).
+    local otherTiming=rope.active or rope.step~=nil or (kokuOn and koku and koku.gui~=nil)
+    if not otherTiming then
+        for _,prompt in pairs(prompts) do
+            if not prompt.fired and prompt.seenAt and now-prompt.seenAt<.3 then otherTiming=true;break end
+        end
+    end
+    if cameraTimingsOn and otherTiming then
+        if flash.last or flash.trace then flash={last=nil,minimum=math.huge,descending=false,fired=false} end
+    elseif cameraTimingsOn then
         local cam=world.CurrentCamera
         local fov,fovSource
         if cam then fov,fovSource=readFov(cam) end
