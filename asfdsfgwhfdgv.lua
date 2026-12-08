@@ -1404,6 +1404,13 @@ local function runRopeSession(tplay,clock,waitFn)
         if P.lastStepAt and now-P.lastStepAt>(P.maxStepGap or 0) then
             P.maxStepGap=now-P.lastStepAt;P.maxStepGapAt=now-tplay
         end
+        -- typical gap between rope checks: ~4-8 ms on a fast PC, 16-33 ms
+        -- at 60/30 fps. Lift-off and landing are only seen at a check, so
+        -- both are seen up to one gap late.
+        if P.lastStepAt then
+            local gap=now-P.lastStepAt
+            if gap>0 and gap<.1 then P.gap=P.gap and (P.gap*.9+gap*.1) or gap end
+        end
         P.lastStepAt=now
         if rope.down and now-downAt>=.02 then releaseRopeKey() end
         if now-guiCheck>=.05 then
@@ -1433,7 +1440,7 @@ local function runRopeSession(tplay,clock,waitFn)
                     -- an ignored early press needs a backup press, and with the
                     -- Mode ESP on that backup can come late (seen: 72 ms), so
                     -- aim at the landing itself: creep at most 8 ms earlier
-                    if P.earlyIgnored then P.lead=math.max(-.004,P.lead-.006);rope.earlyMissed=rope.earlyMissed+1
+                    if P.earlyIgnored then P.lead=math.max(-.004-(P.gap or 0)/2,P.lead-.006);rope.earlyMissed=rope.earlyMissed+1
                     else P.lead=math.min(.008,P.lead+.001) end
                 end
                 P.earlySent,P.earlyIgnored=false,false
@@ -1482,7 +1489,19 @@ local function runRopeSession(tplay,clock,waitFn)
             local waitingLift=P.pressedAt and now-P.pressedAt<P.rise+.06 and not P.earlyIgnored
             local fast=ROPE_L/P.speed<.36 and P.k>=3
             local early=false
-            if fast and airborne and P.liftAt and not P.earlySent and now>=P.liftAt+P.air-P.lead then
+            -- Fast rope (from the 4th jump on): only ~0.04 s on the ground
+            -- between hops. Lift-off is seen up to one check late, so the
+            -- predicted landing is late by about half a check gap - on a
+            -- slow PC (30-60 fps) that alone used to miss the 4th Trip.
+            -- Aim half a gap earlier, and if the aim falls before the next
+            -- check would come, wait for it here instead of a whole gap.
+            local landAim=P.liftAt and (P.liftAt+P.air-P.lead-(P.gap or 0)/2)
+            if fast and airborne and landAim and not P.earlySent and not rope.down
+                and now<landAim and landAim-now<math.min(.04,(P.gap or 0)*1.2) then
+                while clock()<landAim do end
+                now=clock()
+            end
+            if fast and airborne and landAim and not P.earlySent and now>=landAim then
                 -- Fast rope: waiting to SEE the landing before pressing
                 -- leaves us on the ground for our read delay + input delay,
                 -- long enough for a Trip to catch us. Press just before the
@@ -1550,7 +1569,8 @@ local function runRopeSession(tplay,clock,waitFn)
     rope.step=nil
     releaseRopeKey()
     if P.maxStepGap then
-        note(string.format("longest pause between rope checks %.0f ms (at %.2f s)",P.maxStepGap*1000,P.maxStepGapAt or 0))
+        note(string.format("longest pause between rope checks %.0f ms (at %.2f s), typical %.0f ms",
+            P.maxStepGap*1000,P.maxStepGapAt or 0,(P.gap or 0)*1000))
     end
     rope.trace=table.concat(trace," | ")
     return P.k
