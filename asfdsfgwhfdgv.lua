@@ -1422,7 +1422,7 @@ local function runRopeSession(tplay,clock,waitFn)
             if ct==nil and hudEnabled()==nil and not jumpRopeActive() then finished=true;return end
         end
         if now-started>7 then finished=true;return end
-        if cameraTimingSuspended then
+        if _G.ABAInputBlockedLong(now) then
             releaseRopeKey()
         else
             local y=ropeRootY()
@@ -1642,12 +1642,29 @@ local function updateJumpRope(now)
     if not rope.watching then startRopeWatcher() end
 end
 local function suspendCameraTimings()
-    if releaseRopeKey then releaseRopeKey() end
+    -- Inputs blocked (Matcha menu open, Roblox not focused, typing, block
+    -- key held, mouse over a whitelisted player, macro running). A blip
+    -- (e.g. the mouse crossing a whitelisted teammate) used to kill a jump
+    -- rope run or a Kokushibo attempt on the spot. Camera timings still
+    -- pause at once; the rope and Kokushibo only stop after 0.3 s of
+    -- continuous blocking. (_G: the main scope is at the 200-local limit.)
+    local now=tick and tick() or os.clock()
+    _G.ABABlockedSince=_G.ABABlockedSince or now
     if not cameraTimingSuspended then
-        if resetKokushibo then resetKokushibo() end
         prompts={};armedUntil=0
         cameraTimingSuspended=true
     end
+    if now-_G.ABABlockedSince>=.3 then
+        if releaseRopeKey then releaseRopeKey() end
+        if not _G.ABABlockedReset then
+            _G.ABABlockedReset=true
+            if resetKokushibo then resetKokushibo() end
+        end
+    end
+end
+-- true only once inputs have been blocked for 0.3 s straight
+_G.ABAInputBlockedLong=function(now)
+    return cameraTimingSuspended and _G.ABABlockedSince~=nil and now-_G.ABABlockedSince>=.3
 end
 
 local kokuTab=tab
@@ -1827,21 +1844,31 @@ local function readFov(cam)
     end
     return property,"property"
 end
+-- a jump rope run, a live Nanami ratio bar or Kokushibo's eyes
+_G.ABATimingInProgress=function(now)
+    if rope.active or rope.step~=nil or (kokuOn and koku and koku.gui~=nil and not koku.fired) then return true end
+    for _,prompt in pairs(prompts) do
+        if not prompt.fired and prompt.seenAt and now-prompt.seenAt<.3 then return true end
+    end
+    return false
+end
 local function updateOtherTimings()
-    if not alive or macroBusy or whitelistBlocksInput() then suspendCameraTimings();return end
-    cameraTimingSuspended=false
+    if not alive or macroBusy or whitelistBlocksInput() then
+        suspendCameraTimings()
+        -- keep Kokushibo going through a brief block
+        if alive and kokuOn and not _G.ABAInputBlockedLong(tick and tick() or os.clock()) then
+            pcall(updateKokushibo,tick and tick() or os.clock())
+        end
+        return
+    end
+    cameraTimingSuspended=false;_G.ABABlockedSince=nil;_G.ABABlockedReset=nil
     local now=tick and tick() or os.clock()
     -- While another timing is in progress (your jump rope, a Nanami ratio
     -- bar, Kokushibo's eyes) the camera timings stand down: no FOV reads or
     -- camera scans to slow the other timing's checks, and no Black Flash /
     -- GT click from a cutscene zoom that could land on top of it (a stray
     -- left click on a Nanami bar is an instant fail).
-    local otherTiming=rope.active or rope.step~=nil or (kokuOn and koku and koku.gui~=nil)
-    if not otherTiming then
-        for _,prompt in pairs(prompts) do
-            if not prompt.fired and prompt.seenAt and now-prompt.seenAt<.3 then otherTiming=true;break end
-        end
-    end
+    local otherTiming=_G.ABATimingInProgress(now)
     if cameraTimingsOn and otherTiming then
         if flash.last or flash.trace then flash={last=nil,minimum=math.huge,descending=false,fired=false} end
     elseif cameraTimingsOn then
@@ -2854,14 +2881,23 @@ connection=connectFrame("Heartbeat",function()
     if not macroBusy and releaseMacroInputs then pcall(releaseMacroInputs) end
     if not alive then return end
     local inputOK, acceptsInput = pcall(macroInputAllowed)
-    if not inputOK or not acceptsInput then suspendCameraTimings();return end
+    if not inputOK or not acceptsInput then
+        suspendCameraTimings()
+        local now=tick and tick() or os.clock()
+        if kokuOn and not _G.ABAInputBlockedLong(now) then pcall(updateKokushibo,now) end
+        return
+    end
     local ok,err=pcall(update)
     if not ok then
         message("Tracking unavailable; see Matcha output.")
         if tostring(err) ~= lastError then lastError=tostring(err); print("[Nanami Timing] "..lastError) end
     end
     local otherOK,otherError=pcall(updateOtherTimings)
-    pcall(flushTimingLog,tick and tick() or os.clock())
+    do
+        local now=tick and tick() or os.clock()
+        local okBusy,busy=pcall(_G.ABATimingInProgress,now)
+        if not (okBusy and busy) then pcall(flushTimingLog,now) end
+    end
     if not otherOK and tostring(otherError)~=lastError then
         lastError=tostring(otherError);print("[ABA Timings] "..lastError)
     end
