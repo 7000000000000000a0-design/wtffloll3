@@ -3779,6 +3779,7 @@ local function mountPlayerESP()
         local ok,result=pcall(function() return parent:FindFirstChild(name) end)
         if ok then return result end
     end
+    _G.ABAComponentKinds={}
     local function componentCooldown(move,attributeName,readString)
         if not compatibleMemoryLayout() then return nil end
         -- version-2c6fd5e09aaf4cfa: Instance.ComponentMap (+0x38) is a
@@ -3795,53 +3796,67 @@ local function mountPlayerESP()
             local first,last=memory_read("uintptr_t",map),memory_read("uintptr_t",map+8)
             if not number(first) or not number(last) or first<4096 or last<first
                 or (last-first)%16~=0 or last-first>16*64 then return nil end
-            for entry=first,last-1,16 do
-                local rawKind=memory_read("int",entry+8)
-                local kind=number(rawKind) and rawKind%65536 or -1
-                if kind==9 then
-                    local component=memory_read("uintptr_t",entry)
-                    if not number(component) or component<4096 then return nil end
-                    local layout=memory_read("int",component)
-                    local count,data=1,memory_read("uintptr_t",component+8)
-                    if layout==1 then
-                        count=memory_read("int",component+8)
-                        local capacity=memory_read("int",component+12)
-                        if not number(count) or not number(capacity) or count<0 or count>128 or capacity<count or capacity>512 then return nil end
-                        data=memory_read("uintptr_t",component+0x18)
-                    elseif layout~=0 then return nil end
-                    if not number(data) or data<4096 then return nil end
-                    for index=0,count-1 do
-                        local attribute=data+index*0x58
-                        local key=memory_read("uintptr_t",attribute)
-                        if not number(key) or key<4096 then return nil end
-                        local length=memory_read("int",key+0x10)
-                        if length==#attributeName then
-                            local capacity=memory_read("int",key+0x18)
-                            if number(capacity) and capacity>=8 and capacity<=256 then
-                                local text=key
-                                if capacity>=16 then text=memory_read("uintptr_t",key) end
-                                if number(text) and text>=4096 and memory_read("string",text)==attributeName then
-                                    if readString then
-                                        local address=attribute+0x18
-                                        local size=memory_read("int",address+0x10)
-                                        local cap=memory_read("int",address+0x18)
-                                        if not number(size) or not number(cap) or size<1 or size>100 or cap<size or cap>256 then return nil end
-                                        local dataAddress=cap>=16 and memory_read("uintptr_t",address) or address
-                                        if not number(dataAddress) or dataAddress<4096 then return nil end
-                                        local text=memory_read("string",dataAddress)
-                                        if type(text)=="string" and #text==size then return text end
-                                        return nil
-                                    end
-                                    local value=memory_read("double",attribute+0x18)
-                                    if number(value) and value>=0 and value<=20 then return value end
-                                    return nil
+            -- Roblox renumbers component kinds when it adds new ones (tags went
+            -- 12 -> 13 in early December; on 8 Dec attributes stopped being
+            -- found as kind 9). So find the attribute block by what it holds:
+            -- any component that parses as an attribute block AND contains
+            -- this exact attribute name. The kind that matched is remembered.
+            local function readComponent(entry)
+                local component=memory_read("uintptr_t",entry)
+                if not number(component) or component<4096 then return nil,false end
+                local layout=memory_read("int",component)
+                local count,data=1,memory_read("uintptr_t",component+8)
+                if layout==1 then
+                    count=memory_read("int",component+8)
+                    local capacity=memory_read("int",component+12)
+                    if not number(count) or not number(capacity) or count<0 or count>128 or capacity<count or capacity>512 then return nil,false end
+                    data=memory_read("uintptr_t",component+0x18)
+                elseif layout~=0 then return nil,false end
+                if not number(data) or data<4096 then return nil,false end
+                for index=0,count-1 do
+                    local attribute=data+index*0x58
+                    local key=memory_read("uintptr_t",attribute)
+                    if not number(key) or key<4096 then return nil,false end
+                    local length=memory_read("int",key+0x10)
+                    if length==#attributeName then
+                        local capacity=memory_read("int",key+0x18)
+                        if number(capacity) and capacity>=8 and capacity<=256 then
+                            local text=key
+                            if capacity>=16 then text=memory_read("uintptr_t",key) end
+                            if number(text) and text>=4096 and memory_read("string",text)==attributeName then
+                                if readString then
+                                    local address=attribute+0x18
+                                    local size=memory_read("int",address+0x10)
+                                    local cap=memory_read("int",address+0x18)
+                                    if not number(size) or not number(cap) or size<1 or size>100 or cap<size or cap>256 then return nil,true end
+                                    local dataAddress=cap>=16 and memory_read("uintptr_t",address) or address
+                                    if not number(dataAddress) or dataAddress<4096 then return nil,true end
+                                    local text=memory_read("string",dataAddress)
+                                    if type(text)=="string" and #text==size then return text,true end
+                                    return nil,true
                                 end
+                                local value=memory_read("double",attribute+0x18)
+                                if number(value) and value>=0 and value<=20 then return value,true end
+                                return nil,true
                             end
                         end
                     end
-                    return nil
+                end
+                return nil,false
+            end
+            local kinds=_G.ABAComponentKinds
+            for entry=first,last-1,16 do
+                local rawKind=memory_read("int",entry+8)
+                local kind=number(rawKind) and rawKind%65536 or -1
+                if kind==kinds.attr or (kinds.attr==nil and kind>=0 and kind<64) then
+                    local value,matched=readComponent(entry)
+                    if matched then
+                        if kinds.attr~=kind then kinds.attr=kind end
+                        return value
+                    end
                 end
             end
+            return nil
         end)
         if ok then return result end
         return nil
@@ -3909,7 +3924,17 @@ local function mountPlayerESP()
             return false
         end
         if cleanName then _G.ABALayoutProbeInfo="ok (clean name, unconfirmed)";return true end
-        _G.ABALayoutProbeInfo="waiting (nothing to compare yet)"
+        local seen={}
+        pcall(function()
+            local pack=me and me:FindFirstChild("Backpack")
+            local move=pack and pack:GetChildren()[1]
+            local map=move and memory_read("uintptr_t",move.Address+0x38)
+            local first,last=memory_read("uintptr_t",map),memory_read("uintptr_t",map+8)
+            for entry=first,math.min(last-1,first+16*15),16 do
+                seen[#seen+1]=tostring(memory_read("int",entry+8)%65536)
+            end
+        end)
+        _G.ABALayoutProbeInfo="waiting (nothing to compare yet; move kinds "..(#seen>0 and table.concat(seen,",") or "?")..")"
         return nil
     end
     local function numeric(parent,name)
@@ -4999,13 +5024,14 @@ local function mountPlayerESP()
                 or last-first>16*64 or (last-first)%16~=0 then return nil end
             for entry=first,last-1,16 do
                 local kind=memory_read("int",entry+8)%65536
-                if kind==12 or kind==13 then
+                local kinds=_G.ABAComponentKinds or {}
+                if kind==kinds.tag or (kinds.tag==nil and kind>=0 and kind<64) then
                     -- check every candidate entry: a non-tag string entry in
                     -- front of the tags must not end the search
                     local component=memory_read("uintptr_t",entry)
                     local length=number(component) and component>=4096 and memory_read("uintptr_t",component+0x10)
                     local capacity=number(component) and component>=4096 and memory_read("uintptr_t",component+0x18)
-                    if number(length) and number(capacity) and length>=0 and length<=2048
+                    if number(length) and number(capacity) and length>=0 and length<=(kinds.tag and 2048 or 256)
                         and capacity>=length and capacity<=4096 then
                         local data=capacity>=16 and memory_read("uintptr_t",component) or component
                         if number(data) and data>=4096 then
@@ -5014,11 +5040,15 @@ local function mountPlayerESP()
                                 local byte=memory_read("byte",data+i)
                                 if not number(byte) or byte<0 or byte>255 then break end
                                 if byte==0 then
-                                    if table.concat(current)==tag then return true end
+                                    local word=table.concat(current)
+                                    if word=="MoveModule" or word==tag then kinds.tag=kind end
+                                    if word==tag then return true end
                                     current={}
                                 else current[#current+1]=string.char(byte) end
                             end
-                            if table.concat(current)==tag then return true end
+                            local word=table.concat(current)
+                            if word=="MoveModule" or word==tag then kinds.tag=kind end
+                            if word==tag then return true end
                         end
                     end
                 end
