@@ -1668,15 +1668,16 @@ local function suspendCameraTimings()
     -- continuous blocking. (_G: the main scope is at the 200-local limit.)
     local now=tick and tick() or os.clock()
     _G.ABABlockedSince=_G.ABABlockedSince or now
-    if not cameraTimingSuspended then
-        prompts={};armedUntil=0
-        cameraTimingSuspended=true
-    end
+    cameraTimingSuspended=true
     if now-_G.ABABlockedSince>=.3 then
         if releaseRopeKey then releaseRopeKey() end
         if not _G.ABABlockedReset then
             _G.ABABlockedReset=true
             if resetKokushibo then resetKokushibo() end
+            -- Only forget Nanami bars after a real block: wiping them on a
+            -- blip also forgot which bar was already clicked, so the same
+            -- bar (still in the zone) could get a second click.
+            prompts={};armedUntil=0
         end
     end
 end
