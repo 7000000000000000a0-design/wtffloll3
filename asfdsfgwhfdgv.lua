@@ -4178,6 +4178,18 @@ local function mountPlayerESP()
                     return math.max(0,math.min(1,(current-minimum)/(maximum-minimum)))
                 end
             end
+            -- Zenitsu's second meter isn't one of the known names: for him
+            -- only, take any constrained (min/max) meter that isn't his main
+            -- mode charge, health or block.
+            local zenitsu=false
+            if secondary then
+                for _,who in ipairs({attribute(character,"LastLoadedChar"),attribute(player,"LastLoadedChar"),
+                    componentCooldown(player,"LastLoadedChar",true)}) do
+                    if type(who)=="string" and who:lower():gsub("[^%w]",""):match("^zenitsu") then zenitsu=true;break end
+                end
+            end
+            local notSecond={Charge=true,ModeCharge=true,AwakeningCharge=true,UltimateCharge=true,
+                BlockBar=true,HealthBar=true,Health=true,MaxCharge=true}
             for _,siblings in ipairs(containers) do
                 local checked={}
                 for _,name in ipairs(names) do
@@ -4197,7 +4209,12 @@ local function mountPlayerESP()
                         -- Character-specific resource bars are constrained meters;
                         -- discover them without requiring another roster whitelist.
                         local resource=low:match("bar$") and name~="BlockBar" and name~="HealthBar"
-                        if not checked[name] and ((secondaryName and meterName) or resource) then
+                        local zenitsuMeter=false
+                        if zenitsu and not checked[name] and not notSecond[name] then
+                            local class=classOf(address)
+                            zenitsuMeter=class=="DoubleConstrainedValue" or class=="IntConstrainedValue"
+                        end
+                        if not checked[name] and ((secondaryName and meterName) or resource or zenitsuMeter) then
                             local value=read(address,siblings,name)
                             if value~=nil then return value,name end
                         end
@@ -5223,7 +5240,7 @@ local function mountPlayerESP()
     -- User-selected secondary-meter visibility. Resolve the actual character,
     -- because shared meter names (e.g. TimeStopBar) have different policies.
     local secondaryVisibility={
-        asta="always",ragna="always",sungjinwoo="always",
+        asta="always",ragna="always",sungjinwoo="always",zenitsu="always",zenitsuagatsuma="always",
         mightguy="always",mightgai="always",guy="always",denji="always",
         hit="mode",jogo="mode",rukia="mode",rukiakuchiki="mode",
         alucard="mode",alucardhellsing="mode",alucardadrianfahrenheit="mode",
@@ -5249,6 +5266,7 @@ local function mountPlayerESP()
                 if normalized:find("sasuke",1,true) and normalized:find("war",1,true) then return "mode" end
                 if normalized:find("goku",1,true) and normalized:find("gt",1,true) then return "mode" end
                 if normalized:match("^alucard") then return "mode" end
+                if normalized:match("^zenitsu") then return "always" end
                 if normalized:match("^asta") or normalized:match("^ragna")
                     or normalized:find("sungjinwoo",1,true) then return "always" end
             end
