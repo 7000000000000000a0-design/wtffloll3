@@ -5275,13 +5275,18 @@ local function mountPlayerESP()
     end
     local function showSecondaryMode(player,character,record,source)
         if record.mode2==nil then return false end
+        -- The character's name read fails now and then (debug log: Might Guy
+        -- showed as "?" with GatesBar at 61% and the bar hidden). Keep the
+        -- last policy found for this character instead of dropping to the
+        -- generic rules for that moment.
         local policy=secondaryCharacterPolicy(player,character)
+        if policy then record.mode2Policy=policy else policy=record.mode2Policy end
         if policy=="always" then return true end
         local inMode=activeMode(player,character,record)
         -- Explicit user choices take precedence over generic resource-bar rules
         -- and meter attributes. Hit's TimeStopBar must therefore be mode-only.
         if policy=="mode" then return inMode end
-        if source=="AstaBar" or source=="RagnaBar" or source=="SungJinWooBar" then return true end
+        if source=="AstaBar" or source=="RagnaBar" or source=="SungJinWooBar" or source=="GatesBar" then return true end
         if source=="IndraArrowBar" then return inMode end
         local meter=child(player,source) or child(character,source)
         if meter then
@@ -6112,7 +6117,7 @@ local function mountPlayerESP()
         local character=player.Character
         local identity=characterKey(character)
         if record.character~=identity then
-            hide(record);record.character=identity;record.bounds=nil;record.poseMotion=nil;record.lastScale=nil;record.moveTextLayouts=nil;record.boxSide=nil;record.nextRead=0;record.mode=nil;record.lastModeRead=nil;record.lastMode2Read=nil;record.mode2=nil;record.mode2Source=nil;record.showMode2=false;record.previousModeCharge=nil;record.inferredMode=false;record.moves={};record.cooldowns={};record.lastMovesRead=nil
+            hide(record);record.character=identity;record.bounds=nil;record.poseMotion=nil;record.lastScale=nil;record.moveTextLayouts=nil;record.boxSide=nil;record.nextRead=0;record.mode=nil;record.lastModeRead=nil;record.lastMode2Read=nil;record.mode2=nil;record.mode2Source=nil;record.showMode2=false;record.mode2Policy=nil;record.previousModeCharge=nil;record.inferredMode=false;record.moves={};record.cooldowns={};record.lastMovesRead=nil
         end
         if not modeOn.Value and not movesOn.Value then hide(record);return end
         local me=players.LocalPlayer
