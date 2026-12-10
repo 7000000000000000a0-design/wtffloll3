@@ -569,7 +569,25 @@ if type(memory_read) == "function" then
         return game:GetService("HttpService"):JSONDecode(body)
     end)
     if not ok or type(data)~="table" or type(data.Offsets)~="table" then
-        data=nil
+        -- The offsets site has nothing for a brand-new Roblox build for a
+        -- few days ("Could not find offsets for the current version"), and
+        -- every memory read (Nanami bar, Kokushibo eyes, rope animation,
+        -- camera FOV) used to switch off until it caught up. These fields
+        -- rarely move: checked against rbxoffsets.com, the Dec 8 build
+        -- (version-70bb79661b974de9) kept every one of them from the Dec 1
+        -- build. Each reader still range-checks what it reads. (No
+        -- VisualEngine: that's an address that changes with every build.)
+        ok=true
+        data={Offsets={
+            GuiObject={Position=680,Size=712},
+            BasePart={Primitive=376},
+            Primitive={Position=212},
+            Camera={FieldOfView=296,CameraType=288},
+            Animator={ActiveAnimations=2336},
+            AnimationTrack={Animation=160,TimePosition=192,Speed=188},
+            Misc={AnimationId=168},
+        }}
+        print("[hahahahahaha] offsets site has no data for this Roblox build: using built-in offsets")
     else
         for _,name in ipairs({"GuiObject","BasePart","Primitive","VisualEngine"}) do
             if type(data.Offsets[name])~="table" then data.Offsets[name]=nil end
