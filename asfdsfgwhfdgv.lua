@@ -6232,6 +6232,54 @@ local function mountPlayerESP()
                         dbg.lastLoops,dbg.lastLoopsAt=loops,t
                         dbg.lines[#dbg.lines+1]=string.format("%.3f\tSTATUS\tplayers=%d tracked=%d movecards=%s fastreads/s=%.1f memory=%s probe=%s",t,#list,tracked,tostring(movesOn.Value),rate,
                             tostring(compatibleMemoryLayout()),tostring(_G.ABALayoutProbeInfo))
+                        -- METERS: once per player and character, every value
+                        -- object the game keeps on the Player and character (and
+                        -- their Stats folders) - shows which characters have a
+                        -- second mode meter and what it's called - plus what the
+                        -- ESP itself read for both mode bars.
+                        dbg.meters=dbg.meters or {}
+                        for _,player in ipairs(list) do
+                            pcall(function()
+                                local character=player.Character
+                                local charName=attribute(character,"LastLoadedChar") or attribute(player,"LastLoadedChar")
+                                    or componentCooldown(player,"LastLoadedChar",true) or "?"
+                                local key=tostring(player.Name).."/"..tostring(charName)
+                                local record=records[playerKey(player)]
+                                local seenKey=key..tostring(record and record.mode2Source or "")
+                                if dbg.meters[seenKey] then return end
+                                dbg.meters[seenKey]=true
+                                local parts={}
+                                local function scan(label,container)
+                                    if not container then return end
+                                    local ok,kids=pcall(function() return container:GetChildren() end)
+                                    if not ok or type(kids)~="table" then return end
+                                    local count=0
+                                    for _,object in ipairs(kids) do
+                                        local cok,class=pcall(function() return object.ClassName end)
+                                        if cok and type(class)=="string" and class:find("Value",1,true) and count<40 then
+                                            count=count+1
+                                            local value
+                                            if class=="DoubleConstrainedValue" or class=="IntConstrainedValue" then
+                                                local ratio=constrainedCharge(object)
+                                                value=ratio and string.format("%.0f%%",ratio*100) or "?"
+                                            else
+                                                local vok,v=pcall(function() return object.Value end)
+                                                value=vok and tostring(v):sub(1,24) or "?"
+                                            end
+                                            parts[#parts+1]=label..tostring(object.Name).."("..(class:gsub("Value$",""))..")="..value
+                                        end
+                                    end
+                                end
+                                scan("P.",player);scan("C.",character)
+                                scan("P.Stats.",child(player,"Stats"));scan("P.PlayerData.",child(player,"PlayerData"))
+                                scan("P.ReplicatedStats.",child(player,"ReplicatedStats"));scan("C.Stats.",child(character,"Stats"))
+                                local esp=record and string.format("mode=%s mode2=%s source=%s shown=%s",
+                                    tostring(record.mode and string.format("%.2f",record.mode)),
+                                    tostring(record.mode2 and string.format("%.2f",record.mode2)),
+                                    tostring(record.mode2Source),tostring(record.showMode2)) or "not tracked"
+                                dbg.lines[#dbg.lines+1]=string.format("%.3f\tMETERS\t%s\t%s\t%s",t,key,esp,table.concat(parts," "))
+                            end)
+                        end
                         pcall(writefile,"aba-cooldown-debug.txt",table.concat(dbg.lines,"\n"))
                         if t-dbg.started>90 then _G.ABACooldownDebug=nil;print("[Mode ESP] cooldown debug log done") end
                     end
