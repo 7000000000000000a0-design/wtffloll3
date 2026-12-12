@@ -1702,12 +1702,12 @@ end})
 -- MikuACRunId changes, so turning the toggle off just changes the id.
 -- Pinned to an exact commit: GitHub caches /main for minutes, which served an
 -- old version (with the status bar) after updates.
-local MIKU_URL="https://raw.githubusercontent.com/7000000000000000a0-design/miku-autocircle/997f31d6ca92fd24308106c77b46cbc2b99cd871/miku_autocircle_matcha.lua"
+local MIKU_URL="https://raw.githubusercontent.com/7000000000000000a0-design/miku-autocircle/d3422c37ab74f738ca0f3916a94c4fcfe5bca821/miku_autocircle_matcha.lua"
 local mikuEnv=(type(getgenv)=="function" and getgenv()) or _G
 stopAutoMiku=function()
     mikuEnv.MikuACRunId="stopped-by-menu"
 end
-kokuTab:Toggle({Name="Auto Miku",Default=false,Flag="timing_auto_miku",Callback=function(on)
+kokuTab:Toggle({Name="Auto Miku / Tengen",Default=false,Flag="timing_auto_miku",Callback=function(on)
     -- always stop any copy that's already running (it removes its own bar)
     stopAutoMiku()
     if not on then return end
