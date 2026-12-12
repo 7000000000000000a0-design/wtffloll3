@@ -162,6 +162,7 @@ local url = "https://raw.githubusercontent.com/Martinikaws/Nova/88f5bd44551d03d6
 local source
 if type(httpget) == "function" then source = httpget(url) else source = game:HttpGet(url) end
 if _G.ABAStartupToken~=startupToken then return end
+do -- scoped: keeps the main chunk under Luau's 200-local limit
 local wheelSource=table.concat({
     "    local function colorPopup(el, x, y, w, bottom)",
     "        local pw, ph = math.min(260, w), 220",
@@ -430,6 +431,7 @@ source = source:sub(1, wheelFrameEnd) .. [=[
         end
         if type(isrbxactive) == "function" and not isrbxactive() then wheelDelta = 0 end]=] .. source:sub(wheelFrameEnd + 1)
 source = source:gsub("alive = false\n        if saveAt", "alive = false\n        if wheelConnection then pcall(function() wheelConnection:Disconnect() end) end\n        if saveAt", 1)
+end
 local ownedDrawings={}
 local removedDrawings=setmetatable({}, {__mode="k"})
 local function removeOwnedDrawing(drawing)
@@ -481,6 +483,7 @@ source=table.concat({
 }, "\n")..source
 -- Let Nova display, save and capture the Gojo middle-mouse shortcut.
 source=source:gsub("local KEY_NAME = {}", 'VK.MButton=0x04\nKEY_LABEL[0x04]="Middle Mouse"\nlocal KEY_NAME = {}',1)
+do -- scoped: keeps the main chunk under Luau's 200-local limit
 -- Add a numeric entry field to Head Ride sliders using Nova's text focus.
 local sliderValueStart, sliderValueEnd = source:find([=[
         local shown = tostring(el.Value) .. (el.Suffix or "")
@@ -552,6 +555,7 @@ source,toggleLoadChanges=source:gsub('if el.Flag and saved%[el.Flag%] ~= nil the
 source,toggleSaveChanges=source:gsub('data%[flag%] = v',
     'if el.Kind ~= "Toggle" then data[flag] = v end',1)
 assert(toggleLoadChanges==1 and toggleSaveChanges==1,"Nova toggle persistence layout changed")
+end
 local colorWheelImage
 pcall(function()
     local wheelURL="https://raw.githubusercontent.com/7000000000000000a0-design/wtffloll3/main/assets/color-wheel.png"
@@ -1702,6 +1706,7 @@ end})
 -- MikuACRunId changes, so turning the toggle off just changes the id.
 -- Pinned to an exact commit: GitHub caches /main for minutes, which served an
 -- old version (with the status bar) after updates.
+do -- scoped: the main chunk is at Luau's 200-local limit
 local MIKU_URL="https://raw.githubusercontent.com/7000000000000000a0-design/miku-autocircle/3a2b664c2a49a7013f7ed8cd0df40cc9eab87cd5/miku_autocircle_matcha.lua"
 local mikuEnv=(type(getgenv)=="function" and getgenv()) or _G
 -- Auto Miku and Auto Tengen share that script (same minigame frame); it
@@ -1739,6 +1744,7 @@ end})
 kokuTab:Toggle({Name="Auto Tengen",Default=false,Flag="timing_auto_tengen",Callback=function(on)
     autoCircle.tengen=on;syncAutoCircle()
 end})
+end
 kokuTab:Toggle({Name="Auto Jump Rope (Luffy G5)",Default=false,Flag="timing_auto_jump_rope",Callback=function(on)
     ropeOn=on
     if not on then rope.active=false;releaseRopeKey() end
