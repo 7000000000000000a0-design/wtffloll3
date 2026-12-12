@@ -1702,15 +1702,22 @@ end})
 -- MikuACRunId changes, so turning the toggle off just changes the id.
 -- Pinned to an exact commit: GitHub caches /main for minutes, which served an
 -- old version (with the status bar) after updates.
-local MIKU_URL="https://raw.githubusercontent.com/7000000000000000a0-design/miku-autocircle/46e27c8bcaf4f204f3776200fc726d5a12e08352/miku_autocircle_matcha.lua"
+local MIKU_URL="https://raw.githubusercontent.com/7000000000000000a0-design/miku-autocircle/3a2b664c2a49a7013f7ed8cd0df40cc9eab87cd5/miku_autocircle_matcha.lua"
 local mikuEnv=(type(getgenv)=="function" and getgenv()) or _G
+-- Auto Miku and Auto Tengen share that script (same minigame frame); it
+-- reads AutoMikuOn / AutoTengenOn to know which to press for.
+local autoCircle={miku=false,tengen=false,running=false}
 stopAutoMiku=function()
     mikuEnv.MikuACRunId="stopped-by-menu"
+    autoCircle.running=false
 end
-kokuTab:Toggle({Name="Auto Miku / Tengen",Default=false,Flag="timing_auto_miku",Callback=function(on)
-    -- always stop any copy that's already running (it removes its own bar)
-    stopAutoMiku()
-    if not on then return end
+local function syncAutoCircle()
+    mikuEnv.AutoMikuOn=autoCircle.miku
+    mikuEnv.AutoTengenOn=autoCircle.tengen
+    if not (autoCircle.miku or autoCircle.tengen) then stopAutoMiku();return end
+    if autoCircle.running then return end
+    stopAutoMiku() -- a stray older copy
+    autoCircle.running=true
     local run=(task and task.spawn) or spawn or function(f) f() end
     run(function()
         local ok,err=pcall(function()
@@ -1720,8 +1727,17 @@ kokuTab:Toggle({Name="Auto Miku / Tengen",Default=false,Flag="timing_auto_miku",
             assert(fn,compileErr)
             fn()
         end)
-        if not ok then print("[Auto Miku] failed to load: "..tostring(err)) end
+        if not ok then
+            autoCircle.running=false
+            print("[Auto Miku/Tengen] failed to load: "..tostring(err))
+        end
     end)
+end
+kokuTab:Toggle({Name="Auto Miku",Default=false,Flag="timing_auto_miku",Callback=function(on)
+    autoCircle.miku=on;syncAutoCircle()
+end})
+kokuTab:Toggle({Name="Auto Tengen",Default=false,Flag="timing_auto_tengen",Callback=function(on)
+    autoCircle.tengen=on;syncAutoCircle()
 end})
 kokuTab:Toggle({Name="Auto Jump Rope (Luffy G5)",Default=false,Flag="timing_auto_jump_rope",Callback=function(on)
     ropeOn=on
