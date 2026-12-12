@@ -1702,7 +1702,7 @@ end})
 -- MikuACRunId changes, so turning the toggle off just changes the id.
 -- Pinned to an exact commit: GitHub caches /main for minutes, which served an
 -- old version (with the status bar) after updates.
-local MIKU_URL="https://raw.githubusercontent.com/7000000000000000a0-design/miku-autocircle/d3422c37ab74f738ca0f3916a94c4fcfe5bca821/miku_autocircle_matcha.lua"
+local MIKU_URL="https://raw.githubusercontent.com/7000000000000000a0-design/miku-autocircle/234e8fb774233cb4a086e93bc10a0d33b2cade1d/miku_autocircle_matcha.lua"
 local mikuEnv=(type(getgenv)=="function" and getgenv()) or _G
 stopAutoMiku=function()
     mikuEnv.MikuACRunId="stopped-by-menu"
